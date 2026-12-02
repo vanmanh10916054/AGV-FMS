@@ -33,6 +33,7 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
   let child;
   const sockets = new Set();
   const frames = [];
+  const memory=new Map();
   let battery = 85;
   let drop=false;
   const fake = createServer(socket => {
@@ -48,7 +49,7 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
       bytes.copy(response,2,2,7);
       response.writeUInt16LE(2+count*2,7);
       const words = {9000:battery,9001:2,9002:1};
-      for (let i = 0; i < count; i++) response.writeUInt16LE(words[address+i] ?? 0,11+i*2);
+      for (let i = 0; i < count; i++) response.writeUInt16LE(memory.get(address+i)??words[address+i]??0,11+i*2);
       socket.write(response);
     });
   });
@@ -129,7 +130,7 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
   assert.equal(tagB.uid,4294967295);
   const path41=qa+'/programming/route/'+route41.id;
   await api(qa+'/programming/mapping/route',200,admin,'PUT',{
-    wordOrder:'low-high',actionType:'UINT16',unused:'preserve',termination:'Fixture kết thúc demo'});
+    wordOrder:'low-high',actionType:'UINT16',unused:'preserve',termination:'Fixture kết thúc demo',activeGroupValue:7});
   const draft41=await api(path41,200,admin,'PUT',{...route41,layoutVersion:1,steps:[
     {rfidId:tagA.id,action:1},{rfidId:tagB.id,action:5},{rfidId:tagB.id,action:13}
   ]});
@@ -303,5 +304,28 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
   await until(async()=>(await api('/f/NM10/plc/diagnostics',200,plcEngineer)).events.some(item=>item.code==='READ_TIMEOUT'));
   drop=false;
   await until(async()=>(await alarms()).find(item=>item.id===timeout.id&&item.ended_at));
+  await api(qa+'/vehicles',201,admin,'POST',{id:'FX5U-HIGH',name:'Mock UINT32'});
+  await api(qa+'/plc/connections/FX5U-HIGH',204,admin,'PUT',{host:'127.0.0.1',port:portPlc,enabled:true});
+  for(const [signal,address,type] of [
+    ['rfid','D100','UINT32'],['routeSelector','D20','UINT16'],['activeGroup','D120','UINT16'],
+    ['activeRoute','D121','UINT16'],['activeStep','D122','UINT16'],['activeAction','D123','UINT16']
+  ]) await api(qa+'/plc/tags/FX5U-HIGH/'+signal,204,admin,'PUT',{name:signal,address,type,signal});
+  for(const [address,value] of [[20,1],[100,65535],[101,65535],[120,7],[121,1],[122,3],[123,13]]) memory.set(address,value);
+  for(const {cells} of preview41.rows) for(const cell of cells) memory.set(cell.address,cell.value);
+  await api(qa+'/settings',204,admin,'PUT',{name:'Route tests',mode:'read-only',speed:75});
+  const observed=await until(async()=>(await api(qa+'/state',200,admin)).vehicles.find(vehicle=>vehicle.activeRoute?.step===3));
+  assert.equal(observed.currentRfid,4294967295);
+  assert.equal(observed.selectedRoute,1);
+  assert.equal(observed.activeRoute.activeAction,13);
+  const readback=await until(async()=>{
+    const res=await fetch(root+'/api'+path41+'/preview',{method:'POST',headers:{
+      Authorization:'Bearer '+admin,'Content-Type':'application/json'},body:JSON.stringify({vehicle:'FX5U-HIGH'})});
+    if(res.status===429) return false;
+    assert.equal(res.status,200,await res.clone().text());
+    return res.json();
+  });
+  assert.equal(readback.rows[2].plcRfid,4294967295);
+  assert.equal(readback.rows[2].status,'Match');
+  assert.ok(frames.every(command=>command===0x0401));
   assert.equal(stderr,'');
 });
