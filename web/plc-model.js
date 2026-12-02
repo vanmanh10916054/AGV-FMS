@@ -1,0 +1,15 @@
+export const signals={
+  rfid:['RFID hiện tại',200],targetRfid:['RFID đích',200],status:['Trạng thái AGV',200],autoMode:['Chế độ tự động',200],
+  charging:['Đang sạc',200],cargo:['Có hàng',200],errorCode:['Mã lỗi PLC',200],emergencyStop:['Dừng khẩn',200],
+  obstacle:['Phát hiện vật cản',200],overload:['Quá tải động cơ',200],rs485Error:['Lỗi RS485',200],
+  heading:['Hướng xe',200],routeCode:['Mã tuyến xác nhận',200],heartbeat:['Nhịp PLC',200],
+  leftMotor:['Tốc độ động cơ trái',500],rightMotor:['Tốc độ động cơ phải',500],lineSensor:['Cảm biến dò line',500],
+  pidError:['Sai số PID',500],pidOutput:['Đầu ra PID',500],
+  voltage:['Điện áp pin',1000],current:['Dòng điện pin',1000],soc:['Mức pin SOC',2000],custom:['Thông số khác',5000]
+};
+export const dataTypes=['BOOL','INT16','UINT16','INT32','UINT32','FLOAT32'];
+export const connectionDefaults={
+  host:'',port:5000,network:0,pc:255,moduleIo:1023,station:0,monitoringTimer:16,pollInterval:200,
+  connectTimeout:1000,readTimeout:800,heartbeatTimeout:5000,mode:'read-only',enabled:false,
+  statusIdle:0,statusRunning:1,statusCharging:2,statusFault:3
+};

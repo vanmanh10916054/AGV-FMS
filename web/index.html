@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b111a">
+  <title>AGV FMS · Trung tâm điều hành</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23153a3b'/%3E%3Cpath d='M8 12h16l2 5v6H6v-6l2-5zm4 0V8h8v4M10 18h2m8 0h2' fill='none' stroke='%2331ceb9' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+  <script type="module" src="/dev-client.js"></script>
+</head>
+<body>
+  <main id="login" class="login-screen">
+    <form id="signin" class="login-card">
+      <div class="brand"><span class="brand-icon" data-icon="agv"></span><span><strong>AGV FMS</strong><small>TRUNG TÂM ĐIỀU HÀNH</small></span></div>
+      <h1>Đăng nhập</h1>
+      <label>Tài khoản<input name="username" autocomplete="username" required autofocus></label>
+      <label>Mật khẩu<input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="primary" type="submit">Đăng nhập <span data-icon="arrow"></span></button>
+      <p id="login-error" role="alert"></p>
+    </form>
+  </main>
+  <div id="shell" class="shell" hidden>
+    <aside class="sidebar" id="sidebar">
+      <div class="brand"><span class="brand-icon" data-icon="agv"></span><span class="brand-name"><strong>AGV FMS</strong><small>ĐIỀU HÀNH ĐỘI XE</small></span></div>
+      <nav id="navigation" aria-label="Điều hướng chính"></nav>
+      <div class="sidebar-footer"><span data-icon="layers"></span><span>AGV FMS <b>V0.4</b></span></div>
+    </aside>
+    <header class="topbar">
+      <div class="top-left"><button id="collapse" class="icon-button" title="Thu gọn thanh điều hướng" aria-controls="sidebar" aria-expanded="true" data-icon="sidebar"></button><span class="top-divider"></span><span id="breadcrumb"></span></div>
+      <div class="top-right">
+        <label class="factory-switch"><span data-icon="factory"></span><select id="factory" aria-label="Chọn nhà máy"></select></label>
+        <span class="connection" id="connection" role="status"></span>
+        <span class="top-divider"></span>
+        <span class="user"><span class="avatar" id="avatar"></span><span id="username"></span></span>
+        <button id="logout" class="icon-button" title="Đăng xuất" aria-label="Đăng xuất" data-icon="logout"></button>
+      </div>
+    </header>
+    <main class="workspace" id="content" aria-label="Nội dung trang"></main>
+    <div class="toast" id="toast" role="status" hidden></div>
+  </div>
+</body>
+</html>

@@ -1,0 +1,21 @@
+{
+  "name": "agv-fms",
+  "version": "0.4.1",
+  "private": true,
+  "type": "module",
+  "workspaces": ["server"],
+  "engines": {"node": ">=22"},
+  "scripts": {
+    "dev": "node scripts/run.js dev",
+    "start": "node scripts/run.js start",
+    "build": "node scripts/check.js",
+    "lint": "node scripts/check.js",
+    "test": "node scripts/run.js test",
+    "db:init": "node scripts/db.js init",
+    "db:migrate": "node scripts/db.js migrate",
+    "db:seed": "node scripts/db.js seed",
+    "db:backup": "node scripts/db.js backup",
+    "db:restore": "node scripts/db.js restore",
+    "db:check": "node scripts/db.js check"
+  }
+}

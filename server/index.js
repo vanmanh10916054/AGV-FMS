@@ -1,0 +1,130 @@
+import express from 'express';
+import pg from 'pg';
+import {fileURLToPath} from 'node:url';
+import {WebSocket, WebSocketServer} from 'ws';
+import {authentication, createApi} from './api.js';
+import {createRuntime} from './runtime.js';
+import {can} from './store.js';
+import {lockDatabase,migrateDatabase} from './database.js';
+import {registerDevelopment} from './development.js';
+import {createPlcService} from './plc/service.js';
+
+const {DATABASE_URL, JWT_SECRET, ADMIN_PASSWORD, HOST, PORT} = process.env;
+if (!DATABASE_URL || !JWT_SECRET || JWT_SECRET.length < 32 || !ADMIN_PASSWORD || ADMIN_PASSWORD.length < 12) {
+  throw Error('Configure DATABASE_URL, JWT_SECRET and ADMIN_PASSWORD in server/.env');
+}
+
+const db = new pg.Pool({connectionString: DATABASE_URL});
+const safeCode=error=>typeof error?.code==='string'&&/^[A-Z0-9_]{1,32}$/.test(error.code)?error.code:'INTERNAL';
+let lease;
+try {
+  lease=await lockDatabase(db);
+  await migrateDatabase(db,ADMIN_PASSWORD);
+} catch (error) {
+  lease?.release(true);
+  await db.end();
+  if(error.code==='AGV_SCHEMA_IN_USE') throw error;
+  throw Error('Không thể khởi tạo PostgreSQL AGV FMS ('+safeCode(error)+').');
+}
+
+const plc = createPlcService(db,{endpoints:process.env.PLC_ALLOWED_ENDPOINTS,
+  maxConnections:process.env.PLC_MAX_CONNECTIONS,maxRequests:process.env.PLC_MAX_REQUESTS,
+  historyInterval:process.env.PLC_HISTORY_INTERVAL_MS,retentionDays:process.env.PLC_HISTORY_RETENTION_DAYS});
+const runtime = createRuntime(db,plc);
+const authenticate = authentication(db, JWT_SECRET);
+const app = express();
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    'Referrer-Policy': 'no-referrer'
+  });
+  next();
+});
+app.use('/api', express.json({limit: '12mb'}), createApi(db, runtime, JWT_SECRET, authenticate,plc));
+const stopDevelopment=registerDevelopment(app,process.env.DEV_RELOAD==='1'&&process.env.NODE_ENV==='development');
+app.use(express.static(fileURLToPath(new URL('../web', import.meta.url)), {extensions: ['html']}));
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  if (error.code === '23505') return res.status(409).json({error: 'Mã hoặc tên tài khoản đã tồn tại.'});
+  const status = error.status ?? 500;
+  if (status >= 500) console.error('HTTP request failed:',safeCode(error));
+  const detail = status === 413 ? 'Tệp hoặc dữ liệu vượt giới hạn tải lên.' :
+    status === 400 && error.type === 'entity.parse.failed' ? 'JSON không hợp lệ.' :
+    status < 500 ? error.message : 'Lỗi máy chủ.';
+  return res.status(status).json({error: detail});
+});
+
+const server = app.listen(Number(PORT ?? 3000), HOST ?? '0.0.0.0', () => {
+  console.log('AGV FMS V0.4 listening on port ' + server.address().port);
+  plc.start();
+  runtime.start();
+});
+const ws = new WebSocketServer({server, path: '/ws', maxPayload: 8192, perMessageDeflate: false});
+ws.on('connection', socket => {
+  let subscription;
+  let authenticating = false;
+  let sending = false;
+  const deny = () => socket.close(1008, 'Access denied');
+  const deadline = setTimeout(() => { if (!subscription) deny(); }, 5000);
+  socket.on('error', () => socket.terminate());
+  socket.on('message', async raw => {
+    if (subscription || authenticating) return deny();
+    authenticating = true;
+    try {
+      const {token, factory} = JSON.parse(raw);
+      const user = await authenticate(token);
+      if (!user || (factory !== undefined && (typeof factory !== 'string' || !can(user, factory)))) return deny();
+      if (socket.readyState === WebSocket.OPEN) subscription = {token, factory};
+    } catch {
+      deny();
+    }
+  });
+  const tick = setInterval(async () => {
+    if (!subscription || sending || socket.readyState !== WebSocket.OPEN) return;
+    if (socket.bufferedAmount > 1024 * 1024) return socket.terminate();
+    sending = true;
+    try {
+      const {token, factory} = subscription;
+      const user = await authenticate(token);
+      if (!user || (factory !== undefined && !can(user, factory))) return deny();
+      const {rows} = await db.query('SELECT code,mode FROM factories WHERE code=ANY($1)',
+        [factory === undefined ? user.factories : [factory]]);
+      const vehicles = rows.flatMap(row => runtime.snapshot(row.code, row.mode).vehicles);
+      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(vehicles));
+    } catch {
+      deny();
+    } finally {
+      sending = false;
+    }
+  }, 350);
+  socket.on('close', () => {
+    clearInterval(tick);
+    clearTimeout(deadline);
+  });
+});
+
+let closing = false;
+async function shutdown() {
+  if (closing) return;
+  closing = true;
+  stopDevelopment();
+  for (const socket of ws.clients) socket.terminate();
+  ws.close();
+  await Promise.all([new Promise(resolve => server.close(resolve)), runtime.stop(),plc.stop()]);
+  lease.release(true);
+  await db.end();
+}
+lease.on('error', error => {
+  console.error('Database lease:', safeCode(error));
+  process.exitCode = 1;
+  void shutdown();
+});
+server.on('error', error => {
+  console.error(error.code==='EADDRINUSE'?'Cổng web '+Number(PORT??3000)+' đang được sử dụng.':'Web server: '+safeCode(error));
+  process.exitCode = 1;
+  void shutdown();
+});
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
