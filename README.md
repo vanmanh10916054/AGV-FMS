@@ -35,6 +35,18 @@ npm run dev
 
 Nếu các công cụ PostgreSQL không có trong PATH, đặt `PG_BIN` trỏ đến thư mục `bin` của PostgreSQL Windows. Dừng ứng dụng trước khi chạy migration thủ công trên cùng schema.
 
+### Máy đã nghiệm thu
+
+Database native hiện được lưu trong `%LOCALAPPDATA%\AGV-FMS\postgresql-16` và lắng nghe loopback cổng 5433. `.env.local` trỏ đến database này. Nếu tiến trình native đã dừng sau khi khởi động Windows, chạy:
+
+```powershell
+$agvPg = Join-Path $env:LOCALAPPDATA 'AGV-FMS/postgresql-16'
+& (Join-Path $agvPg 'pgsql/bin/pg_ctl.exe') -D (Join-Path $agvPg 'data') -l (Join-Path $agvPg 'postgres.log') -o '-p 5433 -h 127.0.0.1' -w start
+npm run dev
+```
+
+Việc đăng ký Windows Service cần tài khoản quản trị. Có thể cài service trên một cổng trống, chuyển database qua `db:backup` và `db:restore` rồi cập nhật `.env.local` sau khi đối chiếu lại. [Tài liệu Windows Service của PostgreSQL](https://www.postgresql.org/docs/16/app-pg-ctl.html)
+
 ## Di trú từ Docker
 
 Docker chỉ xuất hiện trong bước xuất dữ liệu từ hệ thống cũ. Các lệnh cài đặt, khởi động, kiểm thử và vận hành mới ở trên dùng PostgreSQL Native.
@@ -62,6 +74,7 @@ Migration giữ dữ liệu V0.4 và bổ sung các bảng RFID, nhóm tuyến, 
 - **PLC Preview** hiển thị cả 24 vị trí. RFID dùng D1002–D1049. Action bắt đầu D1052, bước cách hai word. D1050/D1051 và word lẻ của Action UINT16 được bảo toàn. Có thể xuất JSON, CSV và bản soạn MOV/DMOV dạng hex. Đọc đối chiếu chỉ đọc hai vùng đã xác định từ AGV đủ mới và được cấu hình.
 - **Mock Transfer** chạy trong bộ nhớ của server khi nhà máy ở Simulation. Mock chỉ commit sau handshake và readback khớp. Kịch bản xe bận, chưa sẵn sàng, stale, mất kết nối, timeout và readback sai giữ nguyên bản đã commit. Publish chỉ lưu phiên bản trên server. Driver SLMP thực tế chỉ phát lệnh đọc.
 - **Giám sát tuyến** tách D20 đã chọn khỏi nhóm và tuyến đang chạy. Ánh xạ thêm tín hiệu nhóm, số tuyến, bước và Action theo chương trình đã xác nhận để hiển thị trạng thái thực. Khi UID lặp, cần chỉ số bước xác nhận từ PLC. Khi suy ra được vị trí từ một UID duy nhất, giao diện đánh dấu ước tính. RFID nhận từ PLC được lưu như quan sát, tiến độ hiển thị vị trí trong tuyến.
+- Địa chỉ RFID hiện tại trên FX5U được cấu hình qua Tag Manager. D100–D101 là địa chỉ đề xuất cần đối chiếu trên chương trình PLC cùng thứ tự word. Giữ quyền điều khiển cục bộ tại PLC và HMI Weintek khi website dừng hoặc mạng Mesh gián đoạn.
 - **Báo cáo KPI** hiển thị AGV kết nối, tag GOOD, cảnh báo và mất phản hồi trong 24 giờ, cùng bảo trì đến hạn. **Bảo trì** hỗ trợ lịch cấp nhà máy hoặc AGV và ghi nhận người hoàn tất.
 
 ## Thiết kế CAD

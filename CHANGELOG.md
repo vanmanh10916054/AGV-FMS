@@ -1,5 +1,39 @@
 # Changelog
 
+## V0.4.1
+
+### A · Điểm khôi phục V0.4
+
+- Sao lưu mã nguồn và PostgreSQL. Bộ hồi quy V0.4 đạt 24/24.
+
+### B · Windows Native Development
+
+- Thêm npm workspace gốc, Node Watch, SSE reload, cấu hình VS Code, kiểm tra môi trường và CLI PostgreSQL. Quy trình mặc định dùng PostgreSQL Windows.
+- Đã kiểm tra restore trên PostgreSQL 16.16 native cổng 5433, tự tải lại Frontend, tự khởi động lại Backend và WebSocket reconnect.
+
+### C · RFID và Action Library
+
+- Thêm danh mục RFID UINT32, CSV/JSON, thao tác trên mặt bằng và đưa thẻ vào nháp CAD. Lưu UID bằng BIGINT có CHECK. Mỗi nhà máy có 14 Action cố định.
+
+### D · Lập trình và phiên bản tuyến
+
+- Seed 78 tuyến theo 5 nhóm, bảng tối đa 24 bước, kiểm tra graph có hướng, nháp, Publish, lịch sử, khôi phục và audit theo nhà máy.
+- Thêm copy, đảo thứ tự, Undo/Redo, so sánh và mô phỏng hình học. Quyền Publish được cấp riêng cho kỹ sư.
+
+### E · Mapping và Preview
+
+- Mã hóa/giải mã hai thứ tự word, Action UINT16/UINT32, preview 24 bước, đọc đối chiếu SLMP và xuất CSV/JSON/MOV/DMOV. Bảo toàn D1050/D1051 và word lẻ Action UINT16.
+
+### F · Giám sát tuyến và Mock Transfer
+
+- Tách Route chọn qua D20 khỏi tuyến đang chạy. UID trùng trong tuyến cần chỉ số bước xác nhận. Thêm bộ đệm, readback, commit và các kịch bản lỗi trong Mock nội bộ.
+
+### G · Nghiệm thu
+
+- Thêm KPI và bảo trì. Bộ Node.js/PostgreSQL đạt 29/29 trên PostgreSQL Native, gồm SLMP loopback với UID 4294967295, readback và kiểm tra phân quyền. Chrome đã kiểm tra RFID, Route Editor, Preview, Mock Transfer, KPI, bảo trì và hồi quy CAD.
+- Cutover dùng bản dump cuối chứa 2 bản nháp CAD. Đối chiếu 15 bảng nguồn trước migration không có khác biệt. Website dùng PostgreSQL Native cổng 5433 và đạt 29/29 khi Docker Desktop đã dừng. Volume nguồn được giữ lại.
+- Máy nghiệm thu chạy PostgreSQL bằng tiến trình Windows native. Đăng ký Windows Service cần quyền quản trị.
+
 ## V0.4
 
 ### A · SLMP Binary 3E

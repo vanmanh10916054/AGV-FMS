@@ -44,7 +44,14 @@ export function mountProgrammingMap(host,initial,options={}) {
   }
   const canvas=createCanvas(host.querySelector('.program-stage'),()=>layout,overlays);
   const target=canvas.overlay;
-  const closest=p=>cards.filter(cardVisible).find(card=>distance(p,invertY(effective(card)))<=10/canvas.scale());
+  function closest(p) {
+    let nearest,range=10/canvas.scale();
+    for(const card of cards) if(cardVisible(card)) {
+      const delta=distance(p,invertY(effective(card)));
+      if(delta<range) {nearest=card;range=delta;}
+    }
+    return nearest;
+  }
   target.addEventListener('wheel',event=>{
     event.preventDefault();canvas.zoom(canvas.position(event),event.deltaY<0?1.16:1/1.16);
   },{passive:false});
@@ -68,6 +75,7 @@ export function mountProgrammingMap(host,initial,options={}) {
       const p=invertY(canvas.world(at)),step=canvas.grid();
       draft={id:gesture.card.id,x:settings.snap?Math.round(p.x/step)*step:p.x,
         y:settings.snap?Math.round(p.y/step)*step:p.y};
+      gesture.draggedCard=true;
       canvas.paintOverlay();
     }
     gesture.last=at;
@@ -75,7 +83,7 @@ export function mountProgrammingMap(host,initial,options={}) {
   target.addEventListener('pointerup',event=>{
     if(!gesture||gesture.id!==event.pointerId) return;
     if(gesture.card&&!gesture.pan) {
-      if(gesture.moved&&draft&&options.onDrag) options.onDrag(gesture.card,draft);
+      if(gesture.draggedCard&&draft&&options.onDrag) options.onDrag(gesture.card,draft);
       else if(!gesture.moved) options.onSelect?.(gesture.card);
     }
     gesture=undefined;
@@ -119,7 +127,12 @@ export function mountProgrammingMap(host,initial,options={}) {
     }
     animation=requestAnimationFrame(frame);
   }
-  return {updateModel, cards(value){cards=value;canvas.paintOverlay();},
+  return {updateModel, cards(value){
+    const initial=!cards.length&&value.length>0;
+    cards=value;
+    if(initial) canvas.fit();
+    else canvas.paintOverlay();
+  },
     route(value,newPaths){cancelAnimationFrame(animation);position=undefined;steps=value;paths=newPaths;canvas.paintOverlay();},
     select(id){selected=id;if(draft?.id!==id) draft=undefined;canvas.paintOverlay();},
     preview(value){draft=value;canvas.paintOverlay();},

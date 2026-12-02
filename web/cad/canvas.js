@@ -250,7 +250,14 @@ export function createCanvas(host,model,update) {
   }
   function draw() {if (!baseFrame&&!dead) baseFrame=requestAnimationFrame(drawBase);}
   function paintOverlay() {if (!overlayFrame&&!dead) overlayFrame=requestAnimationFrame(drawOverlay);}
-  function fit() {camera=extentsCamera(drawingBounds(layout),width,height);fitScale=camera.scale;draw();}
+  function fit() {
+    const box=drawingBounds(layout);
+    for(const p of update().programMarkers??[]) {
+      box.minX=Math.min(box.minX,p.x);box.maxX=Math.max(box.maxX,p.x);
+      box.minY=Math.min(box.minY,p.y);box.maxY=Math.max(box.maxY,p.y);
+    }
+    camera=extentsCamera(box,width,height);fitScale=camera.scale;draw();
+  }
   function resize() {
     const rect=host.getBoundingClientRect();
     if (!rect.width||!rect.height) return;
