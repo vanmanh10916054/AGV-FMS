@@ -3,8 +3,8 @@ import {pointOnSegment} from '../geometry.js';
 import {invertY} from '../cad/model.js';
 import {actions,MAX_STEPS,validUID} from './model.js';
 
-export function validateRoute(route,layout,layoutVersion,cards,mapping={}) {
-  const issues=[],paths=[],edgeIds=new Set();
+export function validateRoute(route,layout,layoutVersion,cards,mapping={},background) {
+  const issues=[],paths=[],illustrations=[],edgeIds=new Set();
   const issue=(code,message,step=null,severity='error')=>issues.push({code,message,step,severity});
   const {steps=[]}=route;
   if(!steps.length) issue('empty','Tuyến chưa có bước RFID.');
@@ -22,7 +22,7 @@ export function validateRoute(route,layout,layoutVersion,cards,mapping={}) {
     else uidMap.set(card.uid,card);
   }
   const network=navigationGraph(layout);
-  let previous;
+  let previous,previousCard;
   const output=[];
   for(const [index,step] of steps.entries()) {
     const sequence=index+1,card=cardMap.get(step.rfidId);
@@ -33,7 +33,10 @@ export function validateRoute(route,layout,layoutVersion,cards,mapping={}) {
     else if(card.uid!==step.uid||duplicate.has(card.uid)) issue('binding','UID đã thay đổi hoặc bị trùng.',sequence);
     else if(!card.active) issue('inactive','RFID đang tạm tắt.',sequence);
     const node=card?.nodeId?network.nodes.get(card.nodeId):undefined;
-    if(card&&(!node||node.rfid!==step.uid)) issue('graph','RFID chưa có trên Navigation Graph công bố.',sequence);
+    if(card&&(!node||node.rfid!==step.uid)) issue('graph',
+      background?.kind==='pdf'?'Chưa kiểm chứng hình học. Đường nối RFID chỉ để minh họa.':'RFID chưa có trên Navigation Graph công bố.',
+      sequence,background?.kind==='pdf'&&!card.nodeId?'warning':'error');
+    if(background?.kind==='pdf'&&card&&previousCard&&(!node||!previous)) illustrations.push([invertY(previousCard),invertY(card)]);
     if(node&&previous) {
       const route=findPath(network,previous.id,node.id);
       if(!route) issue('path','Không có đường đi đúng chiều từ '+previous.id+' đến '+node.id+'.',sequence);
@@ -50,7 +53,8 @@ export function validateRoute(route,layout,layoutVersion,cards,mapping={}) {
     }
     if(node&&!network.links.get(node.id)?.length&&steps.length===1) issue('isolated','RFID không có tuyến đi ra.',sequence,'warning');
     previous=node;
+    previousCard=card;
     output.push({...step,cardNumber:card?.cardNumber??step.cardNumber,name:card?.name??step.name,nodeId:node?.id});
   }
-  return {issues,paths,edgeIds:[...edgeIds],steps:output,canPublish:!issues.some(item=>item.severity==='error')};
+  return {issues,paths,illustrations,edgeIds:[...edgeIds],steps:output,canPublish:!issues.some(item=>item.severity==='error')};
 }

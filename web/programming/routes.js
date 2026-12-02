@@ -3,6 +3,7 @@ import {actions,encodeCsv,formatUID,groups,MAX_STEPS,parseCsv,parseUID,routeName
 import {generatePlcPreview,gxPreview,stepAddress} from './encoder.js';
 import {validateRoute} from './validation.js';
 import {mountProgrammingMap} from './map.js';
+import {watchDrawing} from '../cad/drawing-page.js';
 import {actionOptions,download} from './rfid.js';
 
 const btn=(id,label,primary=false)=>'<button id="'+id+'" type="button"'+(primary?' class="primary"':'')+'>'+label+'</button>';
@@ -65,8 +66,9 @@ export function mountRoutePage(host,ctx) {
     selectorValue:route.selectorValue,steps:route.steps}:null);
   const dirty=()=>currentKey()!==clean&&Boolean(route);
   const programMap=mountProgrammingMap(q('#route-map'),state.layout,{onSelect:card=>choose(card)});
+  const drawing=watchDrawing(ctx,programMap);
   const compared=new Map();
-  const validation=()=>route?validateRoute(route,state.layout,state.revision,cards,mapping()):{issues:[],steps:[],paths:[]};
+  const validation=()=>route?validateRoute(route,state.layout,state.revision,cards,mapping(),state.drawing):{issues:[],steps:[],paths:[]};
   const snapshot=()=>structuredClone(route);
   function checkChange() {return !dirty()||confirm('Bỏ thay đổi tuyến chưa lưu?');}
   function mark(next) {
@@ -99,7 +101,7 @@ export function mountRoutePage(host,ctx) {
   function renderEditor() {
     if(!route||dead) return;
     const check=validation();
-    programMap.route(check.steps,check.paths);
+    programMap.route(check.steps,check.paths,check.illustrations);
     const persisted=route.publishedVersion?(' · Công bố v'+route.publishedVersion):'';
     q('#route-status').textContent=route.name+' · '+route.steps.length+'/24 bước · Layout r'+route.layoutVersion+
       ' · Phiên bản v'+route.revision+persisted+(dirty()?' · Chưa lưu':'');
@@ -381,7 +383,9 @@ export function mountRoutePage(host,ctx) {
     }
   }
   populateVehicles();void ctx.run(load);
-  return {update(next){const changed=next.revision!==state.revision;state=next;populateVehicles();
+  return {update(next){const changed=next.revision!==state.revision;
+    const referenceChanged=next.drawing?.id!==state.drawing?.id;
+    state=next;populateVehicles();drawing.update(next.drawing);if(referenceChanged) renderEditor();
     if(changed){programMap.updateModel(next.layout);renderEditor();void ctx.run(refreshCards);}},isDirty:dirty,
-    dispose(){dead=true;programMap.dispose();}};
+    dispose(){dead=true;drawing.dispose();programMap.dispose();}};
 }

@@ -21,6 +21,7 @@ export function projectRoute(vehicle,programs,layoutRevision) {
   const next=index>=0?route.steps[index+1]:undefined;
   const action=present.get('activeAction');
   return {selectedRoute,activeRoute:{id:route.id,group:route.group,number:route.number,name:route.name,edgeIds:route.edgeIds,
+    uids:route.steps.map(step=>step.uid),
     step:index<0?null:index+1,count:route.steps.length,plannedAction:index<0?null:route.steps[index].action,
     activeAction:Number.isInteger(action)&&Object.hasOwn(actions,action)?action:null,
     basis:basis??null,nextRfid:next?.uid??null,nextNode:next?.nodeId??null,destination:route.steps.at(-1)?.nodeId??null,
@@ -28,7 +29,8 @@ export function projectRoute(vehicle,programs,layoutRevision) {
 }
 export async function loadPrograms(db) {
   const {rows}=await db.query(`SELECT v.factory_id,v.snapshot FROM route_versions v
-    JOIN factories f ON f.code=v.factory_id AND f.mode='read-only' WHERE v.state='published'`);
+    JOIN factories f ON f.code=v.factory_id WHERE v.state='published' AND (f.mode='read-only' OR EXISTS (
+      SELECT 1 FROM plc_connections c WHERE c.factory_id=f.code AND c.config @> '{"mode":"read-only","standalone":true}'))`);
   const result=new Map();
   for(const {factory_id,snapshot} of rows) {
     if(!snapshot.mapping) continue;

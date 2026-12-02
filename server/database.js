@@ -6,6 +6,7 @@ import {migratePlc} from './plc/store.js';
 import {migrateProgramming} from './programming/store.js';
 import {migrateRoutes} from './programming/routes-store.js';
 import {migrateActivity} from './programming/activity.js';
+import {migrateDrawings} from './drawings.js';
 
 export const legacy=JSON.parse(readFileSync(new URL('./plc.json',import.meta.url),'utf8'));
 export const openDatabase=(connectionString)=>new pg.Pool({connectionString,connectionTimeoutMillis:5000});
@@ -28,6 +29,7 @@ export async function migrateDatabase(db,password) {
   await migrateProgramming(db);
   await migrateRoutes(db);
   await migrateActivity(db);
+  await migrateDrawings(db);
 }
 export async function databaseFingerprint(db) {
   const {rows}=await db.query('SELECT table_name FROM information_schema.tables WHERE table_schema=current_schema()');

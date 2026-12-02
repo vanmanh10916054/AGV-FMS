@@ -53,10 +53,11 @@ export function mountPlcSettings(route,host,ctx) {
       field('name','Tên hiển thị','text','required maxlength="100"')+select('node','Điểm xuất phát mô phỏng',targetOptions)+
       field('battery','Pin mô phỏng (%)','number','required min="0" max="100" value="80"')+submit('Thêm AGV')))):'')+
       panel('Kết nối TCP Binary 3E','plc',body('<div class="stack">'+note('Khai báo IP và cổng trong danh sách được phép. Lưu ít nhất một tag đang bật trước khi thử kết nối. '+ 
-      'Bộ polling chỉ hoạt động khi cả nhà máy và kết nối ở chế độ PLC chỉ đọc.')+
+      'Có thể bật PLC thật riêng cho AGV khi nhà máy đang mô phỏng. Hãy kiểm tra tải với chu kỳ dài trước khi giảm.')+
       form('plc-connection-form',select('vehicle','AGV',vehicleOptions([]),'required')+field('host','Địa chỉ IP','text','required maxlength="45"')+
         Object.entries(connectionNumbers).map(([name,label])=>field(name,label,'number','required')).join('')+
-        select('mode','Chế độ AGV',option('read-only','PLC chỉ đọc')+option('simulation','Mô phỏng'))+toggle('enabled','Bật kết nối')+
+        select('mode','Chế độ AGV',option('read-only','PLC chỉ đọc')+option('simulation','Mô phỏng'))+
+        toggle('enabled','Bật kết nối')+toggle('standalone','PLC thật riêng cho AGV này')+
         submit('Lưu kết nối')+'<button id="plc-test" type="button">Kiểm tra SLMP</button><button id="plc-delete" class="danger" type="button">Xóa kết nối</button>')+
       '<p id="plc-result" aria-live="polite" class="muted"></p></div>'),badge('Chỉ đọc','teal'))+
       panel('Kết nối theo AGV','agv','<div id="plc-connections"></div>',link('tags','Quản lý tag'));
@@ -68,7 +69,7 @@ export function mountPlcSettings(route,host,ctx) {
       selection.innerHTML=vehicleOptions(vehicles);selection.value=value;
       q('#plc-connections').innerHTML=table(['AGV','IP','TCP','Chế độ','Bật','Danh sách IP/cổng'],vehicles.map(({id,config,approved})=>[
         '<button type="button" data-conn="'+e(id)+'">'+e(id)+'</button>',emptyDash(config?.host),emptyDash(config?.port),
-        config?config.mode==='read-only'?'PLC chỉ đọc':'Mô phỏng':'—',config?.enabled?badge('Có','green'):'—',
+        config?config.mode==='read-only'?(config.standalone?'PLC thật riêng':'Theo nhà máy'):'Mô phỏng':'—',config?.enabled?badge('Có','green'):'—',
         config?badge(approved?'Được phép':'Chưa được phép',approved?'green':'amber'):'—'
       ]),'Chưa có AGV.');
     }
@@ -92,7 +93,7 @@ export function mountPlcSettings(route,host,ctx) {
     });
     ctx.form('plc-connection-form',async(data,element,bits)=>{
       const {vehicle,host,mode}=data;
-      const config={host,mode,enabled:bits.has('enabled')};
+      const config={host,mode,enabled:bits.has('enabled'),standalone:bits.has('standalone')};
       for(const key of Object.keys(connectionNumbers)) config[key]=Number(data[key]);
       await ctx.api(connectionPath(vehicle),'PUT',config);
       await assign();draw();
@@ -106,7 +107,8 @@ export function mountPlcSettings(route,host,ctx) {
       try {
         const result=await ctx.api(connectionPath(id)+'/test','POST');
         if(!dead&&selection.value===id) q('#plc-result').textContent=
-          (result.ok?'Đọc thành công':'Đọc thất bại')+' · '+(result.responseMs??'—')+' ms · End code '+endCode(result.lastEndCode);
+          (result.ok?'Đọc thành công':'Đọc thất bại')+' · '+(result.responseMs??'—')+' ms · End code '+endCode(result.lastEndCode)+
+          (result.d20===undefined?'':' · D20 = '+result.d20);
       } catch(error) {
         if(!dead&&selection.value===id) q('#plc-result').textContent=error.message;
         throw error;
@@ -219,7 +221,8 @@ export function positionLabel(vehicle) {
   if(vehicle.source!=='plc') return vehicle.node??'Chưa có vị trí';
   if(vehicle.positionUnknown) return 'Vị trí chưa xác định · RFID '+(vehicle.currentRfid??'—')+
     (vehicle.node?' · cuối xác nhận '+vehicle.node:'');
-  if(!vehicle.node) return 'Vị trí chưa xác định';
+  if(!vehicle.node) return vehicle.mappedRfid?
+    (vehicle.positionQuality==='GOOD'?'RFID ':'RFID cuối xác nhận ')+vehicle.mappedRfid.uid:'Vị trí chưa xác định';
   return (vehicle.positionQuality==='GOOD'?'Điểm ':'Cuối xác nhận ')+vehicle.node;
 }
 
@@ -247,9 +250,10 @@ export function mountAgvDetail(host,ctx) {
       ['Trạng thái',badge(...vehicleStatus(vehicle).slice(0,2))],
       ['Nguồn',vehicle.source==='plc'?'PLC chỉ đọc':'Mô phỏng'],
       ['Vị trí',e(positionLabel(vehicle))],
-      ['RFID cuối xác nhận',emptyDash(vehicle.lastPosition?.rfid)],
+      ['Kết nối',e({online:'Online',offline:'Offline',stale:'Stale',simulation:'Simulation'}[vehicle.connectionQuality]??'—')],
+      ['RFID cuối xác nhận',emptyDash(vehicle.lastRfid?.uid??vehicle.lastPosition?.rfid)],
       ['UID RFID hiện tại',vehicle.currentRfid===undefined?'—':e(vehicle.currentRfid+' · '+formatUID(vehicle.currentRfid,true))],
-      ['Thời điểm xác nhận',e(shortDate(vehicle.lastPosition?.confirmedAt))],
+      ['Thời điểm xác nhận',e(shortDate(vehicle.lastRfid?.confirmedAt??vehicle.lastPosition?.confirmedAt))],
       ['Đích',e(vehicle.targetNode??(vehicle.targetRfid!==undefined?'RFID '+vehicle.targetRfid:'—'))],
       ['Hướng',Number.isFinite(vehicle.heading)?number(vehicle.heading)+'°':'—'],
       ['Tuyến đã xác nhận',vehicle.confirmedRoute?e(vehicle.confirmedRoute.code+' · '+vehicle.confirmedRoute.from+' → '+vehicle.confirmedRoute.to):'—'],
@@ -310,11 +314,11 @@ export function mountPlcJournal(route,host,ctx) {
       const signature=JSON.stringify(payload);
       if(signature===last) return;
       last=signature;
-      q('#plc-diagnostics').innerHTML=table(['AGV','IP','Cổng','TCP','Phản hồi (ms)','Request','Timeout','Lỗi','Reconnect',
+      q('#plc-diagnostics').innerHTML=table(['AGV','IP','Cổng','Nguồn','TCP','Phản hồi (ms)','Đọc thành công','Đọc lỗi','Timeout','Reconnect',
         'End code','Mẫu gần nhất','Lỗi gần nhất'],payload.vehicles.map(row=>[
-        e(row.id),emptyDash(row.host),emptyDash(row.port),
+        e(row.id),emptyDash(row.host),emptyDash(row.port),e({online:'Online',offline:'Offline',stale:'Stale',simulation:'Simulation'}[row.quality]??'—'),
         badge(statusCodes[row.state]??row.state,row.state==='connected'?'green':row.state==='waiting'?'amber':'gray'),
-        number(row.responseMs,1),emptyDash(row.requests),emptyDash(row.timeouts),emptyDash(row.errors),emptyDash(row.reconnects),
+        number(row.responseMs,1),emptyDash(row.successfulReads),emptyDash(row.failedReads),emptyDash(row.timeouts),emptyDash(row.reconnects),
         endCode(row.lastEndCode),rowTime(row.lastGood),e(eventNames[row.lastError]??row.lastError??'—')
       ]),'Nhà máy chưa có AGV.');
       q('#plc-events').innerHTML=table(['Thời điểm','AGV','Sự kiện','End code'],payload.events.map(event=>[

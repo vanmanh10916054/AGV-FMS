@@ -39,6 +39,7 @@ export function createPlcService(db,options={}) {
     const config=agent.config;
     return {...agent.client?.diagnostics(),id:agent.row.id,name:agent.row.name,host:config?.host,port:config?.port,
       state:statusFor(agent,allows),enabled:config?.enabled??false,lastGood:agent.lastOK??null,
+      quality:config?.mode==='simulation'?'simulation':plcVehicle(agent,layouts.get(agent.row.factory)).connectionQuality,
       retryAt:agent.retryAt||null,tagCount:agent.items.length};
   }
   function snapshot(factory) {
@@ -154,7 +155,7 @@ export function createPlcService(db,options={}) {
 
   async function test(factory,id,config,tags) {
     if(!readEnabled) throw new HttpError(409,'Máy chủ đang đặt PLC_MODE=simulation. Bật read-only sau khi xác nhận endpoint.');
-    const tag=tags.find(tag=>tag.enabled);
+    const tag=tags.find(tag=>tag.enabled&&tag.signal==='routeSelector')??tags.find(tag=>tag.enabled);
     if(!tag) throw new HttpError(409,'Cần ít nhất một tag đang bật để kiểm tra đọc SLMP.');
     if(!allows(config.host,config.port)) throw new HttpError(403,'IP và cổng PLC chưa được máy chủ cho phép.');
     const key=keyFor(factory,id);
@@ -164,8 +165,8 @@ export function createPlcService(db,options={}) {
     const client=new SlmpClient({...config,routing:routing(config)});
     probes.set(key,client);
     try {
-      await client.read(tagAddress(tag.address,tag.type));
-      return {ok:true,...client.diagnostics()};
+      const words=await client.read(tagAddress(tag.address,tag.type));
+      return {ok:true,address:tag.address,...client.diagnostics(),...(tag.signal==='routeSelector'&&{d20:words[0]})};
     } catch {
       return {ok:false,...client.diagnostics()};
     } finally {client.close();probes.delete(key);}

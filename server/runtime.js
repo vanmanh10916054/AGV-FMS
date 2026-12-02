@@ -38,12 +38,14 @@ export function createRuntime(db,plc) {
           for (const node of task.assignment.route.path) reserved.add(node);
         }
       }
-      const {rows} = await client.query('SELECT * FROM vehicles WHERE factory=$1 ORDER BY id', [factory]);
+      const {rows} = await client.query(`SELECT v.* FROM vehicles v LEFT JOIN plc_connections c
+        ON c.factory_id=v.factory AND c.vehicle_id=v.id WHERE v.factory=$1
+        AND NOT COALESCE(c.config @> '{"mode":"read-only","standalone":true}',false) ORDER BY v.id`, [factory]);
       const points = new Set(layout.nodes.map(node => node.id));
       const vehicles = rows.map(row => {
         const motion = moving.get(row.id);
         const node = [row.sim_node, row.initial_node, layout.nodes[0]?.id].find(id => points.has(id));
-        return {id: row.id, name: row.name, factory, battery: row.battery, online: true, node,
+        return {id: row.id, name: row.name, factory, battery: row.battery, online: true, node,source:'simulation',connectionQuality:'simulation',
           status: motion ? 'busy' : row.charge_until ? 'charging' : 'idle',
           ...(motion && {motion, sampledAt: now, position: motionPosition(motion, now - motion.start)}),
           ...(row.charge_until && {chargeUntil: row.charge_until})};
@@ -93,7 +95,11 @@ export function createRuntime(db,plc) {
     snapshot: (factory, mode) => {
       if(mode==='read-only') return {...empty,vehicles:plc.snapshot(factory)};
       const snapshot = live.get(factory);
-      return snapshot && (!mode || snapshot.mode === mode) ? snapshot : empty;
+      const selected = snapshot && (!mode || snapshot.mode === mode) ? snapshot : empty;
+      const real=plc.snapshot(factory).filter(vehicle=>vehicle.standalone);
+      if(!real.length) return selected;
+      const ids=new Set(real.map(vehicle=>vehicle.id));
+      return {...selected,vehicles:[...selected.vehicles.filter(vehicle=>!ids.has(vehicle.id)),...real]};
     },
     start: schedule,
     stop: async () => {

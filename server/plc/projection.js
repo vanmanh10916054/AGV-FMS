@@ -1,5 +1,6 @@
 import {tagSample,staleAfter} from './polling.js';
 import {edgeId} from '../../web/cad/navigation.js';
+import {isStandaloneReal} from './config.js';
 
 export const keyFor=(factory,id)=>JSON.stringify([factory,id]);
 const isNumeric=value=>typeof value==='number'&&Number.isFinite(value);
@@ -22,6 +23,9 @@ export function plcVehicle(agent,layout,now=Date.now()) {
     return explicit??(config?.legacyRfid?nodes.find(node=>node.id==='P'+tag):undefined);
   };
   const at=resolve(rfid),target=resolve(targetRfid);
+  if(Number.isInteger(rfid)) agent.lastRfid={uid:rfid,confirmedAt:current.timestamp};
+  const mapped=layout?.rfids?.[rfid];
+  if(mapped) agent.mappedRfid=agent.lastRfid;
   if(at) agent.position={node:at.id,rfid,confirmedAt:current.timestamp};
   const confirmed=agent.position??position;
   let status='unknown';
@@ -38,11 +42,14 @@ export function plcVehicle(agent,layout,now=Date.now()) {
   const routeIndex=Number.isInteger(code)&&code>=0?edges.findIndex(edge=>edge.plcCode===code&&edge.enabled!==false):-1;
   const route=edges[routeIndex];
   return {
-    id:row.id,factory:row.factory,name:row.name,source:'plc',online,status,
+    id:row.id,factory:row.factory,name:row.name,source:'plc',online,status,standalone:isStandaloneReal(config),
+    connectionQuality:online?(current?.quality==='STALE'?'stale':'online'):lastOK&&client?.connected?'stale':'offline',
+    lastRfid:agent.lastRfid,
+    mappedRfid:layout?.rfids?.[agent.mappedRfid?.uid]?agent.mappedRfid:undefined,
     battery:isNumeric(soc)?soc:undefined,telemetry,
     node:confirmed&&nodes.some(node=>node.id===confirmed.node)?confirmed.node:undefined,
     lastPosition:confirmed,
-    positionUnknown:isNumeric(rfid)&&!at,
+    positionUnknown:isNumeric(rfid)&&!at&&!mapped,
     currentRfid:current?.value??undefined,
     positionQuality:current?.quality??'BAD',
     targetRfid:bySignal.get('targetRfid')?.value??undefined,targetNode:target?.id,

@@ -9,8 +9,11 @@ import bcrypt from 'bcryptjs';
 import pg from 'pg';
 import {WebSocket} from 'ws';
 import {makeDrawing} from '../web/cad/model.js';
+import {environment} from '../scripts/env.js';
+import {samplePdf,sampleDxf} from './drawing-fixtures.js';
+import {freshReference} from '../web/cad/reference.js';
 
-const enabled = process.env.RUN_INTEGRATION === '1';
+const enabled = environment('test').RUN_INTEGRATION === '1';
 const password = 'test-only-password-2026';
 
 async function until(action, timeout = 10000) {
@@ -25,9 +28,10 @@ async function until(action, timeout = 10000) {
 
 test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-only FX5U', {skip:!enabled,timeout:50000},async t => {
   const schema = 'agvtest_' + randomBytes(8).toString('hex');
-  const primary = new pg.Pool({connectionString:process.env.DATABASE_URL});
+  const {DATABASE_URL} = environment('test', ['DATABASE_URL']);
+  const primary = new pg.Pool({connectionString:DATABASE_URL});
   await primary.query('CREATE SCHEMA ' + schema);
-  const url = new URL(process.env.DATABASE_URL);
+  const url = new URL(DATABASE_URL);
   url.searchParams.set('options','-csearch_path=' + schema);
   const db = new pg.Pool({connectionString:url.href});
   let child;
@@ -83,7 +87,8 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
 
   child = spawn(process.execPath,['index.js'],{stdio:['ignore','pipe','pipe'],env:{...process.env,
     DATABASE_URL:url.href,JWT_SECRET:randomBytes(48).toString('hex'),ADMIN_PASSWORD:'unused-bootstrap-password',
-    HOST:'127.0.0.1',PORT:'0',PLC_MODE:'read-only',PLC_ALLOWED_ENDPOINTS:'127.0.0.1:'+fake.address().port,PLC_HISTORY_INTERVAL_MS:'1000'}});
+    HOST:'127.0.0.1',PORT:'0',LOG_LEVEL:'info',PLC_MODE:'read-only',
+    PLC_ALLOWED_ENDPOINTS:'127.0.0.1:'+fake.address().port,PLC_HISTORY_INTERVAL_MS:'1000'}});
   let stdout = '', stderr = '';
   child.stdout.on('data',chunk => {stdout += chunk;});
   child.stderr.on('data',chunk => {stderr += chunk;});
@@ -152,6 +157,31 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
   await api(path41+'/publish',200,admin,'POST',{revision:restored41.revision});
   assert.ok((await api(path41+'/versions',200,admin)).some(version=>version.state==='archived'));
   assert.ok((await api(qa+'/programming/audit',200,admin)).some(event=>event.event==='MOCK_TRANSFER'));
+  const upload=async (token,file,name,status,meta=freshReference())=>{
+    const reply=await fetch(root+'/api'+qa+'/drawings',{method:'POST',headers:{
+      Authorization:'Bearer '+token,'Content-Type':'application/octet-stream',
+      'X-AGV-Drawing':Buffer.from(JSON.stringify({name,originalName:name,meta})).toString('base64url')},body:file});
+    assert.equal(reply.status,status,await reply.clone().text());
+    return reply.json();
+  };
+  await upload(engineer,samplePdf(),'plan.pdf',403);
+  await upload(admin,Buffer.from('invalid'),'plan.pdf',415);
+  await upload(admin,Buffer.alloc((12<<20)+1),'plan.pdf',413);
+  const original=samplePdf();
+  const imported=await upload(admin,original,'plan.pdf',200,{...freshReference(),page:2});
+  await api(qa+'/drawings/'+imported.id+'/file',404,admin);
+  await api(qa+'/drawings/'+imported.id+'/publish',200,admin,'POST');
+  const media=await fetch(root+'/api'+qa+'/drawings/'+imported.id+'/file',{headers:{Authorization:'Bearer '+admin}});
+  assert.deepEqual(Buffer.from(await media.arrayBuffer()),original);
+  assert.equal((await api(qa+'/state',200,admin)).drawing.meta.page,2);
+  await api('/f/NM1/drawings/'+imported.id+'/file',404,admin);
+  const second=await upload(admin,Buffer.from(sampleDxf),'layout.dxf',200);
+  await api(qa+'/drawings/'+second.id+'/publish',200,admin,'POST');
+  assert.equal((await api(qa+'/rfids',200,admin)).length,3);
+  assert.equal((await api(path41,200,admin)).steps.length,3);
+  const copy=await api(qa+'/drawings/'+imported.id+'/restore',200,admin,'POST');
+  assert.ok(copy.version>second.version);
+  assert.equal((await api(qa+'/drawings/versions',200,admin)).find(row=>row.id===copy.id).layoutRevision,1);
   await api(qa+'/activity/maintenance',204,admin,'POST',{title:'Fixture kiểm tra',dueDate:'2026-01-01'});
   assert.equal((await api(qa+'/activity/kpi',200,admin)).due,1);
   const [maintenance]=await api(qa+'/activity/maintenance',200,admin);
@@ -304,19 +334,27 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
   await until(async()=>(await api('/f/NM10/plc/diagnostics',200,plcEngineer)).events.some(item=>item.code==='READ_TIMEOUT'));
   drop=false;
   await until(async()=>(await alarms()).find(item=>item.id===timeout.id&&item.ended_at));
+  await api(qa+'/vehicles',201,admin,'POST',{id:'SIM-CONTROL',name:'Simulation control'});
   await api(qa+'/vehicles',201,admin,'POST',{id:'FX5U-HIGH',name:'Mock UINT32'});
-  await api(qa+'/plc/connections/FX5U-HIGH',204,admin,'PUT',{host:'127.0.0.1',port:portPlc,enabled:true});
+  await api(qa+'/plc/connections/FX5U-HIGH',204,admin,'PUT',{host:'127.0.0.1',port:portPlc,enabled:true,standalone:true});
   for(const [signal,address,type] of [
     ['rfid','D100','UINT32'],['routeSelector','D20','UINT16'],['activeGroup','D120','UINT16'],
     ['activeRoute','D121','UINT16'],['activeStep','D122','UINT16'],['activeAction','D123','UINT16']
   ]) await api(qa+'/plc/tags/FX5U-HIGH/'+signal,204,admin,'PUT',{name:signal,address,type,signal});
   for(const [address,value] of [[20,1],[100,65535],[101,65535],[120,7],[121,1],[122,3],[123,13]]) memory.set(address,value);
   for(const {cells} of preview41.rows) for(const cell of cells) memory.set(cell.address,cell.value);
-  await api(qa+'/settings',204,admin,'PUT',{name:'Route tests',mode:'read-only',speed:75});
   const observed=await until(async()=>(await api(qa+'/state',200,admin)).vehicles.find(vehicle=>vehicle.activeRoute?.step===3));
   assert.equal(observed.currentRfid,4294967295);
   assert.equal(observed.selectedRoute,1);
   assert.equal(observed.activeRoute.activeAction,13);
+  assert.equal(observed.connectionQuality,'online');
+  const mixedFleet=await until(async()=>{
+    const state=await api(qa+'/state',200,admin);
+    return state.vehicles.some(vehicle=>vehicle.id==='SIM-CONTROL'&&vehicle.source==='simulation')&&state;
+  });
+  assert.equal(mixedFleet.mode,'simulation');
+  assert.ok(mixedFleet.vehicles.some(vehicle=>vehicle.source==='simulation'));
+  await api(qa+'/tasks',400,admin,'POST',{target:'B41',vehicle:'FX5U-HIGH'});
   const readback=await until(async()=>{
     const res=await fetch(root+'/api'+path41+'/preview',{method:'POST',headers:{
       Authorization:'Bearer '+admin,'Content-Type':'application/json'},body:JSON.stringify({vehicle:'FX5U-HIGH'})});
@@ -326,6 +364,15 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
   });
   assert.equal(readback.rows[2].plcRfid,4294967295);
   assert.equal(readback.rows[2].status,'Match');
+  drop=true;
+  const interrupted=await until(async()=>(await api(qa+'/state',200,admin)).vehicles
+    .find(vehicle=>vehicle.id==='FX5U-HIGH'&&vehicle.connectionQuality==='offline'&&vehicle.lastRfid));
+  assert.equal(interrupted.source,'plc');
+  assert.equal(interrupted.lastRfid.uid,4294967295);
+  drop=false;
+  const recovered=await until(async()=>(await api(qa+'/plc/diagnostics',200,admin)).vehicles
+    .find(vehicle=>vehicle.id==='FX5U-HIGH'&&vehicle.quality==='online'&&vehicle.reconnects>0));
+  assert.ok(recovered.successfulReads>0 && recovered.failedReads>0 && recovered.timeouts>0);
   assert.ok(frames.every(command=>command===0x0401));
   assert.equal(stderr,'');
 });

@@ -5,6 +5,7 @@ import {generatePlcPreview,gxPreview} from '../../web/programming/encoder.js';
 import {validateRoute} from '../../web/programming/validation.js';
 import {allRfids,validRfidId} from './rfid-store.js';
 import {auditRoute,listRoutes,readMappings,readRoute,saveDraft} from './routes-store.js';
+import {publishedDrawing} from '../drawings.js';
 
 const routeId=value=>typeof value==='string'&&/^[1-9]\d{0,17}$/.test(value);
 const groupId=value=>typeof value==='string'&&Object.hasOwn(groups,value);
@@ -58,7 +59,8 @@ async function details(db,factory,route) {
   const published=await getLayout(db,factory);
   const cards=await allRfids(db,factory);
   const mappings=await readMappings(db,factory);
-  return {published,cards,mapping:mappings[route.group]};
+  const background=await publishedDrawing(db,factory);
+  return {published,cards,mapping:mappings[route.group],background};
 }
 const checkRevision=(route,value)=>{
   if(route.revision!==value) conflict('Tuyến đã thay đổi. Tải lại trước khi lưu.');
@@ -125,14 +127,14 @@ export function registerRoutesApi(api,scope,db,plc,mock) {
       const input=patchInput(route,req.body,cards,mapping);
       await verifySelector(client,route,input.selectorValue);
       const saved=await saveDraft(client,route,input,input.steps,req.user.username);
-      return {route:saved,validation:validateRoute(saved,published.body,published.revision,cards,mapping)};
+      return {route:saved,validation:validateRoute(saved,published.body,published.revision,cards,mapping,await publishedDrawing(client,factory))};
     });
     res.json(result);
   }));
   api.post('/f/:f/programming/route/:id/validate',scope('viewer',async(req,res,factory)=>{
     const route=await actual(db,factory,req.params.id);
-    const {published,cards,mapping}=await details(db,factory,route);
-    res.json(validateRoute(route,published.body,published.revision,cards,mapping));
+    const {published,cards,mapping,background}=await details(db,factory,route);
+    res.json(validateRoute(route,published.body,published.revision,cards,mapping,background));
   }));
   api.post('/f/:f/programming/route/:id/publish',scope('route_publish',async(req,res,factory)=>{
     const result=await transaction(db,async client=>{
@@ -140,7 +142,7 @@ export function registerRoutesApi(api,scope,db,plc,mock) {
       const route=await actual(client,factory,req.params.id);
       checkRevision(route,req.body?.revision);
       const {published,cards,mapping}=await details(client,factory,route);
-      const validation=validateRoute(route,published.body,published.revision,cards,mapping);
+      const validation=validateRoute(route,published.body,published.revision,cards,mapping,await publishedDrawing(client,factory));
       if(!validation.canPublish) conflict(validation.issues.find(problem=>problem.severity==='error').message);
       const version=route.revision+1;
       const snapshot={...route,steps:validation.steps,status:'published',revision:version,publishedVersion:version,
@@ -181,7 +183,7 @@ export function registerRoutesApi(api,scope,db,plc,mock) {
   api.post('/f/:f/programming/route/:id/preview',scope('viewer',async(req,res,factory)=>{
     const route=await actual(db,factory,req.params.id);
     const {published,cards,mapping}=await details(db,factory,route);
-    const validation=validateRoute(route,published.body,published.revision,cards,mapping);
+    const validation=validateRoute(route,published.body,published.revision,cards,mapping,await publishedDrawing(db,factory));
     let readback;
     if(req.body?.vehicle) readback=await plc.preview(factory,req.body.vehicle);
     const rows=generatePlcPreview(validation.steps,mapping,readback?.words);

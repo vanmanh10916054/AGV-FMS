@@ -2,21 +2,26 @@ import {createCanvas} from '../cad/canvas.js';
 import {makeDrawing,point,sub,distance,invertY} from '../cad/model.js';
 import {escape as e} from '../ui.js';
 import {formatUID} from './model.js';
+import {mergeReference,nearestReference} from '../cad/reference.js';
+import {objectSnap,snapModes} from '../cad/edit.js';
 
 export function mountProgrammingMap(host,initial,options={}) {
   let model=makeDrawing(initial);
-  let hidden=new Set(),layout=model,cards=[],steps=[],paths=[],selected,draft,gesture,position,animation;
-  const settings={grid:true,snap:false,graph:true,names:false,numbers:true,uids:false,hex:false};
+  let hidden=new Set(),layout=model,cards=[],steps=[],paths=[],selected,draft,gesture,position,animation,reference;
+  let realtime=[],illustrations=[],verifiedPaths=[],highlights=new Set(),referenceVisibility=new Map();
+  const settings={grid:true,snap:false,osnap:'',graph:true,names:false,numbers:true,uids:false,hex:false};
   host.innerHTML='<div class="program-map-toolbar">'+
     '<button type="button" data-zoom="fit">Vừa khung</button><button type="button" data-zoom="in">+</button><button type="button" data-zoom="out">−</button>'+
     Object.entries({grid:'Lưới',snap:'Bắt lưới',names:'Tên',numbers:'Số thẻ',uids:'UID',hex:'HEX'}).map(([key,label])=>
       '<label><input type="checkbox" data-map-flag="'+key+'"'+(settings[key]?' checked':'')+'>'+label+'</label>').join('')+
-    '<details><summary>Layer</summary><div class="program-layers"></div></details></div>'+
+    '<label>DXF Osnap<select data-map-osnap><option value="">Tắt</option>'+
+    Object.entries(snapModes).filter(([id])=>id!=='center').map(([id,label])=>'<option value="'+id+'">'+label+'</option>').join('')+
+    '</select></label><details><summary>Layer</summary><div class="program-layers"></div></details></div>'+
     '<div class="cad-stage program-stage"><canvas class="cad-scene" aria-hidden="true"></canvas>'+
       '<canvas class="cad-input" aria-label="Mặt bằng và điểm RFID" tabindex="0"></canvas></div>';
   const layers=host.querySelector('.program-layers');
   function redrawLayers() {
-    layers.innerHTML=model.cad.layers.map(layer=>'<label><input type="checkbox" data-map-layer="'+e(layer.id)+'"'+
+    layers.innerHTML=layout.cad.layers.map(layer=>'<label><input type="checkbox" data-map-layer="'+e(layer.id)+'"'+
       (layer.visible&&!hidden.has(layer.id)?' checked':'')+'>'+e(layer.name)+'</label>').join('');
   }
   function updateModel(next) {
@@ -24,7 +29,9 @@ export function mountProgrammingMap(host,initial,options={}) {
     applyLayers();redrawLayers();
   }
   function applyLayers() {
-    layout={...model,cad:{...model.cad,layers:model.cad.layers.map(layer=>({...layer,visible:!hidden.has(layer.id)}))}};
+    const combined=mergeReference(model,reference);
+    layout={...combined,cad:{...combined.cad,layers:combined.cad.layers.map(layer=>({...layer,
+      visible:layer.id.startsWith('REF:')?(referenceVisibility.get(layer.id)??layer.visible):!hidden.has(layer.id)}))}};
     canvas.setLayout();
   }
   const cardVisible=card=>layout.cad.layers.find(layer=>layer.id===card.layer)?.visible!==false;
@@ -35,15 +42,25 @@ export function mountProgrammingMap(host,initial,options={}) {
       if(!stepsByCard.has(step.rfidId)) stepsByCard.set(step.rfidId,[]);
       stepsByCard.get(step.rfidId).push((index+1)+'/'+step.action);
     }
-    return {...settings,route:position?{target:position}:undefined,programPaths:paths,programMarkers:cards.filter(cardVisible).map(card=>{
+    return {...settings,reference,vehicles:realtime,illustrationPaths:illustrations,verifiedPaths,route:position?{target:position}:undefined,
+      programPaths:paths,programMarkers:cards.filter(cardVisible).map(card=>{
       const value=effective(card),numbers=stepsByCard.get(card.id);
-      return {...invertY(value),active:card.active,selected:card.id===selected,highlight:Boolean(numbers),
+      return {...invertY(value),active:card.active,selected:card.id===selected,highlight:Boolean(numbers)||highlights.has(card.uid),
         label:[numbers?.join(', '),settings.numbers?'#'+card.cardNumber:'',settings.names?card.name:'',
           settings.uids?formatUID(card.uid,settings.hex):''].filter(Boolean).join(' · ')};
     })};
   }
   const canvas=createCanvas(host.querySelector('.program-stage'),()=>layout,overlays);
   const target=canvas.overlay;
+  function snap(p) {
+    if(reference?.kind==='dxf'&&settings.osnap) {
+      const tolerance=12/canvas.scale();
+      const found=objectSnap(p,nearestReference(canvas,p,tolerance,reference.meta.agvLayer).slice(0,64),tolerance,{[settings.osnap]:true});
+      if(found) return invertY(found);
+    }
+    const q=invertY(p),step=canvas.grid();
+    return settings.snap?point(Math.round(q.x/step)*step,Math.round(q.y/step)*step):q;
+  }
   function closest(p) {
     let nearest,range=10/canvas.scale();
     for(const card of cards) if(cardVisible(card)) {
@@ -59,7 +76,7 @@ export function mountProgrammingMap(host,initial,options={}) {
   target.addEventListener('pointerdown',event=>{
     if(![0,1].includes(event.button)||gesture) return;
     const at=canvas.position(event),p=canvas.world(at);
-    gesture={id:event.pointerId,at,last:at,start:p,card:event.button===0&&!event.altKey?closest(p):null,
+    gesture={id:event.pointerId,at,last:at,start:p,card:event.button===0&&!event.altKey&&!options.placing?.()?closest(p):null,
       pan:event.button===1||event.altKey};
     target.setPointerCapture(event.pointerId);
   });
@@ -72,9 +89,7 @@ export function mountProgrammingMap(host,initial,options={}) {
       canvas.pan(delta.x,delta.y);
     } else if(gesture.moved&&gesture.card&&options.onDrag&&
       !layout.cad.layers.find(layer=>layer.id===gesture.card.layer)?.locked) {
-      const p=invertY(canvas.world(at)),step=canvas.grid();
-      draft={id:gesture.card.id,x:settings.snap?Math.round(p.x/step)*step:p.x,
-        y:settings.snap?Math.round(p.y/step)*step:p.y};
+      draft={id:gesture.card.id,...snap(canvas.world(at))};
       gesture.draggedCard=true;
       canvas.paintOverlay();
     }
@@ -82,18 +97,25 @@ export function mountProgrammingMap(host,initial,options={}) {
   });
   target.addEventListener('pointerup',event=>{
     if(!gesture||gesture.id!==event.pointerId) return;
-    if(gesture.card&&!gesture.pan) {
+    const vehicle=!gesture.moved&&!gesture.pan&&options.onVehicle&&
+      realtime.find(item=>distance(item,gesture.start)<=12/canvas.scale());
+    if(vehicle) options.onVehicle(vehicle.id);
+    else if(gesture.card&&!gesture.pan&&options.onSelect) {
       if(gesture.draggedCard&&draft&&options.onDrag) options.onDrag(gesture.card,draft);
       else if(!gesture.moved) options.onSelect?.(gesture.card);
+    } else if(!gesture.moved&&!gesture.pan&&event.button===0) {
+      options.onPoint?.(snap(gesture.start));
     }
     gesture=undefined;
   });
   target.addEventListener('pointercancel',()=>{gesture=undefined;draft=undefined;canvas.paintOverlay();});
   host.addEventListener('change',event=>{
+    if('mapOsnap' in event.target.dataset) settings.osnap=event.target.value;
     const flag=event.target.dataset.mapFlag,key=event.target.dataset.mapLayer;
     if(flag) {settings[flag]=event.target.checked;canvas.draw();}
     else if(key) {
-      if(event.target.checked) hidden.delete(key);else hidden.add(key);
+      if(key.startsWith('REF:')) referenceVisibility.set(key,event.target.checked);
+      else if(event.target.checked) hidden.delete(key);else hidden.add(key);
       applyLayers();
     }
   });
@@ -133,10 +155,17 @@ export function mountProgrammingMap(host,initial,options={}) {
     if(initial) canvas.fit();
     else canvas.paintOverlay();
   },
-    route(value,newPaths){cancelAnimationFrame(animation);position=undefined;steps=value;paths=newPaths;canvas.paintOverlay();},
+    reference(value,fit=true){
+      if(reference!==value) referenceVisibility=new Map();
+      reference?.render?.task.cancel();reference=value;applyLayers();redrawLayers();if(fit) canvas.fit();
+    },
+    route(value,newPaths,illustration=[]){cancelAnimationFrame(animation);position=undefined;steps=value;paths=newPaths;illustrations=illustration;canvas.paintOverlay();},
+    live(vehicles,routePaths,uids,verified=[]){
+      realtime=vehicles;illustrations=routePaths;verifiedPaths=verified;highlights=new Set(uids);canvas.paintOverlay();
+    },
     select(id){selected=id;if(draft?.id!==id) draft=undefined;canvas.paintOverlay();},
     preview(value){draft=value;canvas.paintOverlay();},
     center(card){canvas.center(invertY(card));},
-    simulate,dispose(){cancelAnimationFrame(animation);canvas.dispose();}
+    simulate,dispose(){reference?.render?.task.cancel();cancelAnimationFrame(animation);canvas.dispose();}
   };
 }

@@ -1,5 +1,13 @@
 # Changelog
 
+## V0.4.2
+
+- Thêm thư viện bản đồ nền PDF/DXF theo nhà máy, lưu tệp gốc và metadata trên PostgreSQL. Hỗ trợ xem trước, chọn trang, xoay, hiệu chỉnh tỷ lệ, công bố, lưu trữ và tạo bản nháp từ phiên bản cũ.
+- Bổ sung các phép xấp xỉ Ellipse/Spline, hiển thị Dimension theo block và biên đa tuyến của Hatch. DXF nhập qua Web Worker và có báo cáo thực thể bỏ qua.
+- Cho phép đặt RFID trực tiếp trên nền, chọn bắt điểm DXF và lập trình 24 bước trên PDF với cảnh báo khi hình học chưa kiểm chứng. Bản đồ Realtime dùng RFID đã đọc xác nhận để hiển thị AGV.
+- Thêm chế độ PLC chỉ đọc theo AGV trong nhà máy Simulation, bộ đếm kết quả đọc và trạng thái Online, Offline, Stale, Simulation. PLC thật tiếp tục dùng trình điều khiển chỉ đọc.
+- Sau khi Ethernet phục hồi, FX5U thật trả End Code `0x0000` cho D20 và hai dải 48 word. Một AGV thử ở chu kỳ 1.200 ms nhận D20 qua WebSocket trong khi nhà máy vẫn Simulation. Chưa đối chiếu GX Works3 hoặc xác nhận tải và vị trí trên thiết bị thật.
+
 ## V0.4.1
 
 ### A · Điểm khôi phục V0.4

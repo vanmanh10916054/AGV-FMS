@@ -50,9 +50,12 @@ export function connectionInput(input) {
     'Các mã trạng thái PLC phải khác nhau.');
   config.mode=input.mode??config.mode;
   config.enabled=input.enabled??config.enabled;
-  requireInput(['simulation','read-only'].includes(config.mode)&&typeof config.enabled==='boolean','Chế độ kết nối PLC không hợp lệ.');
+  config.standalone=input.standalone??false;
+  requireInput(['simulation','read-only'].includes(config.mode)&&typeof config.enabled==='boolean'&&typeof config.standalone==='boolean',
+    'Chế độ kết nối PLC không hợp lệ.');
   return config;
 }
+export const isStandaloneReal=config=>config?.standalone===true&&config.mode==='read-only';
 export function routing(config) {
   const {network,pc,moduleIo,station,monitoringTimer}=config;
   return {network,pc,moduleIo,station,monitoringTimer};

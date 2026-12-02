@@ -1,6 +1,6 @@
 import {factoryLock,transaction} from '../store.js';
 import {HttpError,identifier,requireInput} from '../validate.js';
-import {connectionInput,requireEndpoint,tagInput} from './config.js';
+import {connectionInput,isStandaloneReal,requireEndpoint,tagInput} from './config.js';
 import {putConnection,putTag} from './store.js';
 
 const missing=message=>{throw new HttpError(404,message);};
@@ -40,6 +40,11 @@ export function registerPlcApi(api,scope,db,service) {
     await transaction(db,async client=>{
       await factoryLock(client,factory);
       await checkVehicle(client,factory,req.params.id);
+      if(isStandaloneReal(config)) {
+        const {rowCount}=await client.query(`SELECT 1 FROM tasks WHERE factory=$1 AND
+          (status='simulated_assigned' AND assignment->>'vehicle'=$2 OR status='queued' AND vehicle=$2) LIMIT 1`,[factory,req.params.id]);
+        if(rowCount) throw new HttpError(409,'Hoàn tất hoặc hủy nhiệm vụ mô phỏng của AGV trước khi chuyển sang PLC thật.');
+      }
       await putConnection(client,factory,req.params.id,config);
     });
     service.changed?.(factory,req.params.id);

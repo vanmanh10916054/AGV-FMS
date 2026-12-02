@@ -12,6 +12,11 @@ import {installCommands} from './cad/commands.js';
 import {installFiles} from './cad/files.js';
 import {installGraph} from './cad/graph-editor.js';
 import {installVersions} from './cad/versions.js';
+import {mountDrawingManager,watchDrawing} from './cad/drawing-page.js';
+import {mountProgrammingMap} from './programming/map.js';
+import {invertY,newId} from './cad/model.js';
+import {edgeId} from './cad/navigation.js';
+import {pointOnSegment} from './geometry.js';
 
 export const groups = [
   ['Giám sát',[
@@ -122,7 +127,19 @@ export function renderPage(id,ctx) {
     installFiles(cad,commands);
     installGraph(cad,commands);
     installVersions(cad,commands);
-    return {update:cad.update,isDirty:cad.dirty,dispose:cad.dispose};
+    const target=document.createElement('section');
+    target.className='panel drawing-manager';
+    content.prepend(target);
+    const drawings=mountDrawingManager(target,ctx,cad.editable?entities=>{
+      const layout=cad.layout(),existing=layout.cad.entities;
+      if(existing.length+entities.length>10000) throw Error('Nháp CAD giới hạn 10.000 đối tượng.');
+      commands.commit({...layout,cad:{...layout.cad,entities:[...existing,...entities.map(entity=>{
+        const {reference,lineType,color,...geometry}=entity;
+        return {...geometry,id:newId(),layer:'AGV_LINE'};
+      })]}});
+      cad.canvas.fit();
+    }:undefined);
+    return {update:cad.update,isDirty:()=>cad.dirty()||drawings.dirty(),dispose(){drawings.dispose();cad.dispose();}};
   }
   if(id==='rfids') {
     content.innerHTML=heading+slot('program-page');
@@ -193,10 +210,62 @@ export function renderPage(id,ctx) {
     case 'map':
       html = panel('Sơ đồ tuyến và vị trí AGV','map',slot('map-host'))+
         panel('Vị trí từng AGV','agv',slot('map-positions'));
-      onEnter = () => mount();
+      onEnter = () => {
+        if(!ctx.state.drawing) return mount();
+        const scene=mountProgrammingMap($('map-host'),ctx.state.layout,{onVehicle:ctx.openVehicle});
+        const drawing=watchDrawing(ctx,scene);
+        let layoutRevision=ctx.state.revision,drawingId=ctx.state.drawing.id,cards=[],dead=false;
+        const loadCards=()=>ctx.run(async()=>{
+          const loaded=await ctx.api('/rfids');if(!dead) {cards=loaded;scene.cards(cards);}
+        });
+        void loadCards();
+        map={
+          updateLayout(layout,revision){
+            if(layoutRevision!==revision) {layoutRevision=revision;scene.updateModel(layout);}
+            drawing.update(ctx.state.drawing);
+            if(drawingId!==ctx.state.drawing?.id) {drawingId=ctx.state.drawing?.id;void loadCards();}
+          },
+          updateReserved(){},
+          updateFleet(vehicles){
+            const byUid=new Map(cards.filter(card=>card.active).map(card=>[card.uid,card]));
+            const live=[],paths=[],highlights=[],activeEdges=new Set();
+            for(const vehicle of vehicles) {
+              const {source,currentRfid,positionQuality,activeRoute,selectedRoute}=vehicle;
+              const point=source==='plc'?byUid.get(vehicle.mappedRfid?.uid??vehicle.lastRfid?.uid)??ctx.state.layout.nodes.find(node=>node.id===vehicle.node):
+                vehicle.position??ctx.state.layout.nodes.find(node=>node.id===vehicle.node);
+              if(point) live.push({...invertY(point),id:vehicle.id,stale:source==='plc'&&(positionQuality!=='GOOD'||vehicle.positionUnknown),
+                label:vehicle.name+(vehicle.battery===undefined?'':' · '+vehicle.battery+'%')+
+                  (activeRoute?' · '+activeRoute.name:selectedRoute?' · D20 '+selectedRoute:'')});
+              if(positionQuality==='GOOD'&&byUid.has(currentRfid)) highlights.push(currentRfid);
+              if(activeRoute?.edgeIds?.length) activeRoute.edgeIds.forEach(id=>activeEdges.add(id));
+              else {
+                const routePoints=(activeRoute?.uids??[]).map(uid=>byUid.get(uid));
+                for(let i=1;i<routePoints.length;i++) if(routePoints[i-1]&&routePoints[i]) {
+                  paths.push([invertY(routePoints[i-1]),invertY(routePoints[i])]);
+                }
+              }
+            }
+            const {nodes,edges}=ctx.state.layout;
+            const nodeMap=new Map(nodes.map(node=>[node.id,node])),verified=[];
+            for(const [index,edge] of edges.entries()) {
+              if(!activeEdges.has(edgeId(edge,index))) continue;
+              const a=nodeMap.get(edge.from),b=nodeMap.get(edge.to);
+              if(!a||!b) continue;
+              const count=edge.control||edge.arc?24:edge.via?.length?Math.min(40,edge.via.length+2):1;
+              verified.push(Array.from({length:count+1},(_,i)=>invertY(pointOnSegment({...edge,a,b},i/count))));
+            }
+            scene.live(live,paths,highlights,verified);
+          },
+          isDirty:()=>false,dispose(){dead=true;drawing.dispose();scene.dispose();}
+        };
+        $('map-host').insertAdjacentHTML('afterbegin','<p class="muted">Nét đứt nối RFID minh họa thứ tự thẻ. Điểm màu xám là vị trí đã xác nhận trước đó.</p>');
+      };
       onUpdate=state=>{
-        const html=table(['AGV','Vị trí','Đích','Nguồn'],state.vehicles.map(vehicle=>[mono(vehicle.id),e(positionLabel(vehicle)),
-          mono(vehicle.targetNode??vehicle.targetRfid),vehicle.source==='plc'?'RFID PLC':'Mô phỏng']),'Chưa có AGV.');
+        const html=table(['AGV','Vị trí','RFID tiếp theo','Tuyến','Pin','Kết nối'],state.vehicles.map(vehicle=>[
+          mono(vehicle.id),e(positionLabel(vehicle)),mono(vehicle.activeRoute?.nextRfid??vehicle.targetRfid??vehicle.targetNode),
+          e(vehicle.activeRoute?.name??(vehicle.selectedRoute?'D20 · '+vehicle.selectedRoute:'—')),battery(vehicle.battery),
+          e({online:'Online',offline:'Offline',stale:'Stale',simulation:'Simulation'}[vehicle.connectionQuality]??'—')
+        ]),'Chưa có AGV.');
         const target=$('map-positions');
         if(target.dataset.contentSeed!==html) {target.dataset.contentSeed=html;target.innerHTML=html;}
       };
@@ -339,7 +408,7 @@ export function renderPage(id,ctx) {
           select('Chế độ','mode',option('simulation','Mô phỏng')+option('read-only','PLC chỉ đọc')) +
           field('Tốc độ mô phỏng (đơn vị bản đồ/giây)','speed','type="number" min="20" max="250" required') + submit('Lưu cài đặt')) +
         note('Chế độ mô phỏng xử lý hàng đợi và hiển thị chuyển động. Chế độ PLC chỉ đọc lấy dữ liệu pin, RFID và trạng thái xe.') + '</div>')) +
-        panel('Dịch vụ','layers',body('<div class="inline-checks"><span>AGV FMS V0.4.1</span><span>PostgreSQL</span><span>WebSocket</span></div>'));
+        panel('Dịch vụ','layers',body('<div class="inline-checks"><span>AGV FMS V0.4.2</span><span>PostgreSQL</span><span>WebSocket</span></div>'));
       onEnter = () => {
         const target = $('settings-form');
         target.elements.name.value = ctx.factories().find(item => item.code === ctx.factory)?.name ?? ctx.factory;

@@ -66,11 +66,12 @@ class ApiError extends Error {
 }
 async function request(path, method = 'GET', body, extra = {}, response = false) {
   const headers = {...extra};
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const binary=body instanceof Blob;
+  if (body !== undefined) headers['Content-Type'] = binary?'application/octet-stream':'application/json';
   if (token) headers.Authorization = 'Bearer ' + token;
   let res;
   try {
-    res = await fetch('/api'+path,{method,headers,body:body === undefined ? undefined : JSON.stringify(body)});
+    res = await fetch('/api'+path,{method,headers,body:binary||body===undefined?body:JSON.stringify(body)});
   } catch {
     throw new ApiError(0,'Không thể kết nối tới máy chủ.');
   }
@@ -135,6 +136,7 @@ function pageContext() {
       if(navigate) location.hash='agv-detail';
     },
     api:(path,method,body,headers) => request(base(code)+path,method,body,headers),
+    file:path=>request(base(code)+path,'GET',undefined,{},true),
     global:request,
     form(id,handler) {
       const element = $(id);

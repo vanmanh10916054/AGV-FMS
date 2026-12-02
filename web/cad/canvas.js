@@ -1,6 +1,7 @@
 import {SpatialIndex,at,bounds,curveParts,dimensionGeometry,distance,drawingBounds,extentsCamera,gridStep,
   invertY,layerFor,point,TAU,toScreen,toWorld,zoomAt} from './model.js';
 import {pointOnSegment} from '../geometry.js';
+import {paintPdf,referenceBounds} from './reference.js';
 
 function configure(canvas,ratio,width,height) {
   canvas.width=Math.round(width*ratio);
@@ -171,10 +172,30 @@ export function createCanvas(host,model,update) {
     if (!base||dead) return;
     const s=update();
     base.clearRect(0,0,width,height);
+    if(s.reference) {
+      const {meta}=s.reference;
+      base.fillStyle=meta.background;base.fillRect(0,0,width,height);
+      if(s.reference.kind==='pdf'&&s.reference.page) {
+        const sample=paintPdf(s.reference,layout.cad.unit,screen,camera.scale,width,height,ratio,draw);
+        if(sample) {
+          base.save();base.globalAlpha=meta.opacity;base.filter='brightness('+meta.brightness+')';
+          base.drawImage(sample.image,sample.x,sample.y,sample.w,sample.h);base.restore();
+        }
+      }
+    }
     drawGrid(base,s);
     backgrounds();
     for (const entity of index.search(worldBox())) {
-      if (visible(entity)&&!s.excluded?.has(entity.id)) drawEntity(base,entity,layerMap.get(entity.layer).color);
+      if (visible(entity)&&!s.excluded?.has(entity.id)) {
+        const layer=layerMap.get(entity.layer);
+        base.save();
+        if(entity.reference) {
+          base.globalAlpha=s.reference.meta.opacity;
+          base.filter='brightness('+s.reference.meta.brightness+')';
+        }
+        if(/dash|hidden|center/i.test(entity.lineType??layer.lineType??'')) base.setLineDash([7,4]);
+        drawEntity(base,entity,entity.color??layer.color);base.restore();
+      }
     }
     drawGraph(base,s,s.excluded);
     drawOverlay();
@@ -216,6 +237,10 @@ export function createCanvas(host,model,update) {
         over.closePath();over.fill();
       }
     }
+    for(const path of s.illustrationPaths??[]) {
+      over.save();over.setLineDash([7,5]);stroke(over,path,'#ffc660',2.5);over.restore();
+    }
+    for(const path of s.verifiedPaths??[]) stroke(over,path,'#ffc660',3);
     for(const mark of s.programMarkers??[]) {
       const p=screen(mark);
       if(p.x < -90||p.x>width+90||p.y < -55||p.y>height+55) continue;
@@ -229,6 +254,15 @@ export function createCanvas(host,model,update) {
         over.strokeText(mark.label,p.x+10,p.y-9);over.fillStyle=mark.highlight?'#f8d784':'#b8e2ee';
         over.fillText(mark.label,p.x+10,p.y-9);
       }
+    }
+    for(const vehicle of s.vehicles??[]) {
+      const p=screen(vehicle);
+      over.beginPath();over.arc(p.x,p.y,10,0,TAU);
+      over.fillStyle=vehicle.stale?'#687888':'#12c6ad';over.fill();
+      over.strokeStyle='#102432';over.lineWidth=2;over.stroke();
+      over.font='12px Consolas, monospace';over.lineWidth=3;
+      over.strokeText(vehicle.label,p.x+13,p.y+14);over.fillStyle='#e4ffff';
+      over.fillText(vehicle.label,p.x+13,p.y+14);
     }
     if (s.box) {
       const {a,b}=s.box;
@@ -252,6 +286,11 @@ export function createCanvas(host,model,update) {
   function paintOverlay() {if (!overlayFrame&&!dead) overlayFrame=requestAnimationFrame(drawOverlay);}
   function fit() {
     const box=drawingBounds(layout);
+    const ref=referenceBounds(update().reference,layout.cad.unit);
+    if(ref) {
+      box.minX=Math.min(box.minX,ref.minX);box.maxX=Math.max(box.maxX,ref.maxX);
+      box.minY=Math.min(box.minY,ref.minY);box.maxY=Math.max(box.maxY,ref.maxY);
+    }
     for(const p of update().programMarkers??[]) {
       box.minX=Math.min(box.minX,p.x);box.maxX=Math.max(box.maxX,p.x);
       box.minY=Math.min(box.minY,p.y);box.maxY=Math.max(box.maxY,p.y);

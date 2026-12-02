@@ -62,12 +62,40 @@ function dxfLayer(pairs) {
   const index=num(pairs,62,7),rgb=num(pairs,420,-1);
   const color=rgb>=0&&rgb<=0xffffff?'#'+rgb.toString(16).padStart(6,'0'):palette[Math.abs(index)%10];
   const flags=num(pairs,70,0);
-  return {name,color,visible:index>=0&&!(flags&1),locked:Boolean(flags&4)};
+  return {name,color,lineType:get(pairs,6)??'CONTINUOUS',visible:index>=0&&!(flags&1),locked:Boolean(flags&4)};
 }
 function declaredUnit(header) {
   const pairs=header?.[0]?.pairs??[];
   const index=pairs.findIndex(([code,value])=>code===9&&value==='$INSUNITS');
   return index<0?0:Number(pairs[index+1]?.[1]);
+}
+
+function splinePoints(pairs) {
+  const degree=num(pairs,71),control=vertices(pairs).points;
+  const knots=pairs.filter(([code])=>code===40).map(([,value])=>Number(value));
+  const weights=pairs.filter(([code])=>code===41).map(([,value])=>Number(value));
+  const n=control.length;
+  if(!Number.isInteger(degree)||degree<1||degree>10||n<=degree||n>1024||knots.length!==n+degree+1||
+    knots.some((value,i)=>!Number.isFinite(value)||(i>0&&value<knots[i-1]))||!control.every(finitePoint)||
+    (weights.length&&(weights.length!==n||weights.some(value=>!Number.isFinite(value)||value<=0)))||
+    knots[degree]>=knots[n]) return;
+  let span=degree;
+  const count=Math.min(1024,Math.max(32,n*8));
+  return Array.from({length:count+1},(_,i)=>{
+    const t=knots[degree]+(knots[n]-knots[degree])*i/count;
+    while(span<n-1&&t>=knots[span+1]) span++;
+    const work=Array.from({length:degree+1},(_,j)=>{
+      const index=span-degree+j,w=weights[index]??1;
+      return [control[index].x*w,control[index].y*w,w];
+    });
+    for(let k=1;k<=degree;k++) for(let j=degree;j>=k;j--) {
+      const index=span-degree+j,b=knots[index+degree+1-k],a=knots[index];
+      const alpha=b===a?0:(t-a)/(b-a);
+      work[j]=work[j].map((value,axis)=>value*alpha+work[j-1][axis]*(1-alpha));
+    }
+    const [x,y,w]=work[degree];
+    return point(x/w,y/w);
+  });
 }
 
 export function readCadDxf(source,{unit='mm',assume=unit}={}) {
@@ -92,7 +120,7 @@ export function readCadDxf(source,{unit='mm',assume=unit}={}) {
     } else if(record.type==='ENDBLK') block=undefined;
     else if(block) block.records.push(record);
   }
-  let operations=0;
+  let operations=0,verticesUsed=0;
   const sample=(part,matrix)=>{
     const length=Math.max(3,Math.ceil(Math.abs(part.sweep)/(Math.PI/48)));
     return Array.from({length:length+1},(_,i)=>apply(matrix,at(part.c,part.r,part.start+part.sweep*i/length)));
@@ -130,6 +158,8 @@ export function readCadDxf(source,{unit='mm',assume=unit}={}) {
       result.c?finitePoint(result.c)&&Number.isFinite(result.r)&&result.r>EPS&&result.r<=1e9:
         finitePoint(result.p)&&Number.isFinite(result.height)&&result.height>EPS;
     if(!valid) {warnings.add('Bỏ qua hình học bị lỗi, quá lớn hoặc vượt phạm vi tọa độ.');return;}
+    verticesUsed+=result.points?.length??1;
+    if(verticesUsed>400000) throw Error('DXF vượt ngân sách 400.000 điểm hình học.');
     if(!layers.has(layer)) layers.set(layer,{name:decode(layer),color:'#9ab0c2',visible:true,locked:false});
     entities.push({...result,layer});
   }
@@ -159,6 +189,14 @@ export function readCadDxf(source,{unit='mm',assume=unit}={}) {
         }
         continue;
       }
+      if(type==='DIMENSION') {
+        const name=get(pairs,2),block=blocks.get(name);
+        if(block&&!path.includes(name)&&path.length<12) {
+          walk(block.records,matrix,layer,[...path,name]);
+          warnings.add('DIMENSION dùng block hiển thị và không giữ ràng buộc kích thước.');
+        } else warnings.add('DIMENSION thiếu block hiển thị hoặc tham chiếu lặp.');
+        continue;
+      }
       let entity;
       if(type==='LINE') entity={type:'line',points:[pos(pairs),pos(pairs,11)]};
       else if(type==='CIRCLE'||type==='ARC') {
@@ -166,6 +204,39 @@ export function readCadDxf(source,{unit='mm',assume=unit}={}) {
         const sweep=normalized(end-start);
         if(type==='ARC'&&(!Number.isFinite(sweep)||sweep<EPS)) {warnings.add('ARC có góc bằng 0 hoặc không hợp lệ.');continue;}
         entity={type:type.toLowerCase(),c:pos(pairs),r:num(pairs,40),...(type==='ARC'&&{start,sweep})};
+      } else if(type==='ELLIPSE') {
+        const c=pos(pairs),major=pos(pairs,11),ratio=num(pairs,40),start=num(pairs,41,0),end=num(pairs,42,2*Math.PI);
+        if(!finitePoint(c)||!finitePoint(major)||!Number.isFinite(ratio)||ratio<=0||
+          !(Math.hypot(major.x,major.y)>EPS)||!Number.isFinite(start+end)) {warnings.add('ELLIPSE không hợp lệ.');continue;}
+        const delta=end-start,sweep=Math.abs(delta)>=2*Math.PI-EPS?2*Math.PI:normalized(delta);
+        if(sweep<EPS) continue;
+        const closed=sweep>=2*Math.PI-EPS,count=Math.max(8,Math.ceil(sweep*24));
+        entity={type:'polyline',closed,sourceType:type,points:Array.from({length:count+(closed?0:1)},(_,i)=>{
+          const angle=start+i*sweep/count;
+          return point(c.x+major.x*Math.cos(angle)-ratio*major.y*Math.sin(angle),
+            c.y+major.y*Math.cos(angle)+ratio*major.x*Math.sin(angle));
+        })};
+      } else if(type==='SPLINE') {
+        const points=splinePoints(pairs);
+        if(!points) {warnings.add('SPLINE thiếu dữ liệu điểm điều khiển hoặc nút hợp lệ.');continue;}
+        entity={type:'polyline',points,closed:Boolean(num(pairs,70,0)&1),sourceType:type};
+      } else if(type==='HATCH') {
+        const boundaries=[];
+        for(const pair of pairs) {
+          if(pair[0]===92) boundaries.push([]);
+          if(boundaries.length) boundaries.at(-1).push(pair);
+        }
+        for(const boundary of boundaries) {
+          if(!(num(boundary,92,0)&2)) continue;
+          const start=boundary.findIndex(([code])=>code===93),count=num(boundary,93,0);
+          if(start<0||!Number.isInteger(count)||count<2||count>5000) continue;
+          const list=boundary.slice(start+1);
+          const end=list.findIndex(([code])=>![10,20,42].includes(code));
+          const {points,bulges}=vertices(end<0?list:list.slice(0,end));
+          if(points.length===count) push({type:'polyline',points,bulges,closed:num(boundary,73,1)===1},layer,matrix);
+        }
+        warnings.add('HATCH chỉ hiển thị biên đa tuyến. Pattern và biên dạng edge chưa hỗ trợ.');
+        continue;
       } else if(type==='LWPOLYLINE') entity={type:'polyline',...vertices(pairs),closed:Boolean(num(pairs,70,0)&1)};
       else if(type==='POLYLINE') {
         const points=[],bulges=[];
@@ -191,6 +262,10 @@ export function readCadDxf(source,{unit='mm',assume=unit}={}) {
         continue;
       }
       if(entity.points&&entity.points.length<2) {warnings.add(type+' thiếu điểm.');continue;}
+      const rgb=num(pairs,420,-1),aci=num(pairs,62,256),lineType=get(pairs,6);
+      if(rgb>=0&&rgb<=0xffffff) entity.color='#'+rgb.toString(16).padStart(6,'0');
+      else if(aci>0&&aci<256) entity.color=palette[aci%10];
+      if(lineType&&!/^(bylayer|byblock)$/i.test(lineType)) entity.lineType=lineType;
       push(entity,layer,matrix);
     }
   }

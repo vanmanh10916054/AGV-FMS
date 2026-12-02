@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs';
 import {can, defaultLayout, factoryLock, getLayout, identity, roleNames, transaction} from './store.js';
 import {factoryCode, HttpError, identifier, integer, plcConfig, requireInput} from './validate.js';
 import {registerCadApi,seedCadVersion,updateLegacyLayout} from './cad-store.js';
+import {publishedDrawing,registerDrawings} from './drawings.js';
 import {registerPlcApi} from './plc/api.js';
 import {writeLegacyPlc} from './plc/store.js';
 import {requireEndpoint} from './plc/config.js';
@@ -154,10 +155,12 @@ export function createApi(db, runtime, secret, authenticate,plcService,mock) {
         FROM tasks WHERE factory=$1 ORDER BY tasks.id DESC LIMIT 100) t) AS tasks
       FROM factories f JOIN layouts l ON l.factory=f.code WHERE f.code=$1
     `, [factory, summary]);
-    res.json({...data, ...runtime.snapshot(factory, data.mode)});
+    const drawing=await publishedDrawing(db,factory);
+    res.json({...data, drawing, ...runtime.snapshot(factory, data.mode)});
   }));
 
   registerCadApi(api,scope,db);
+  registerDrawings(api,scope,db);
   registerRfidApi(api,scope,db);
   registerRoutesApi(api,scope,db,plcService,mock);
   registerActivity(api,scope,db,runtime);
@@ -177,8 +180,10 @@ export function createApi(db, runtime, secret, authenticate,plcService,mock) {
       const {body} = await getLayout(client, factory);
       const point = body.nodes.find(node => node.id === target);
       requireInput(point && (kind !== 'charge' || point.type === 'charger'), 'Đích nhiệm vụ không hợp lệ.');
-      if (vehicle) requireInput((await client.query('SELECT 1 FROM vehicles WHERE factory=$1 AND id=$2', [factory, vehicle])).rowCount,
-        'AGV không thuộc nhà máy này.');
+      if (vehicle) requireInput((await client.query(`SELECT 1 FROM vehicles v LEFT JOIN plc_connections c ON
+        c.factory_id=v.factory AND c.vehicle_id=v.id WHERE v.factory=$1 AND v.id=$2 AND
+        NOT COALESCE(c.config @> '{"mode":"read-only","standalone":true}',false)`, [factory, vehicle])).rowCount,
+        'AGV không thuộc nhà máy này hoặc đang ở chế độ PLC chỉ đọc.');
       await client.query('INSERT INTO tasks(factory,target,kind,vehicle) VALUES($1,$2,$3,$4)', [factory, target, kind, vehicle]);
     });
     res.sendStatus(201);

@@ -1,21 +1,26 @@
 import express from 'express';
-import pg from 'pg';
 import {fileURLToPath} from 'node:url';
 import {WebSocket, WebSocketServer} from 'ws';
 import {authentication, createApi} from './api.js';
 import {createRuntime} from './runtime.js';
 import {can} from './store.js';
-import {lockDatabase,migrateDatabase} from './database.js';
+import {lockDatabase,migrateDatabase,openDatabase} from './database.js';
 import {registerDevelopment} from './development.js';
 import {createMockRouteTransfer} from './programming/mock-transfer.js';
 import {createPlcService} from './plc/service.js';
+import {EnvironmentError, environment} from '../scripts/env.js';
 
-const {DATABASE_URL, JWT_SECRET, ADMIN_PASSWORD, HOST, PORT} = process.env;
-if (!DATABASE_URL || !JWT_SECRET || JWT_SECRET.length < 32 || !ADMIN_PASSWORD || ADMIN_PASSWORD.length < 12) {
-  throw Error('Configure DATABASE_URL, JWT_SECRET and ADMIN_PASSWORD in server/.env');
+let config;
+try {
+  config = environment('app');
+} catch (error) {
+  if (!(error instanceof EnvironmentError)) throw error;
+  console.error(error.message);
+  process.exit(1);
 }
+const {DATABASE_URL, JWT_SECRET, ADMIN_PASSWORD, HOST, PORT} = config;
 
-const db = new pg.Pool({connectionString: DATABASE_URL});
+const db = openDatabase(DATABASE_URL);
 const safeCode=error=>typeof error?.code==='string'&&/^[A-Z0-9_]{1,32}$/.test(error.code)?error.code:'INTERNAL';
 let lease;
 try {
@@ -28,24 +33,32 @@ try {
   throw Error('Không thể khởi tạo PostgreSQL AGV FMS ('+safeCode(error)+').');
 }
 
-const plc = createPlcService(db,{endpoints:process.env.PLC_ALLOWED_ENDPOINTS,
-  readEnabled:process.env.PLC_MODE==='read-only',
-  maxConnections:process.env.PLC_MAX_CONNECTIONS,maxRequests:process.env.PLC_MAX_REQUESTS,
-  historyInterval:process.env.PLC_HISTORY_INTERVAL_MS,retentionDays:process.env.PLC_HISTORY_RETENTION_DAYS});
+const plc = createPlcService(db,{endpoints:config.PLC_ALLOWED_ENDPOINTS,
+  readEnabled:config.PLC_MODE==='read-only',
+  maxConnections:config.PLC_MAX_CONNECTIONS,maxRequests:config.PLC_MAX_REQUESTS,
+  historyInterval:config.PLC_HISTORY_INTERVAL_MS,retentionDays:config.PLC_HISTORY_RETENTION_DAYS});
 const runtime = createRuntime(db,plc);
 const authenticate = authentication(db, JWT_SECRET);
 const app = express();
+app.set('env', config.NODE_ENV);
 app.disable('x-powered-by');
 app.use((req, res, next) => {
   res.set({
     'X-Content-Type-Options': 'nosniff',
-    'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; style-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
     'Referrer-Policy': 'no-referrer'
   });
   next();
 });
 app.use('/api', express.json({limit: '12mb'}), createApi(db, runtime, JWT_SECRET, authenticate,plc,createMockRouteTransfer()));
-const stopDevelopment=registerDevelopment(app,process.env.DEV_RELOAD==='1'&&process.env.NODE_ENV==='development');
+const stopDevelopment=registerDevelopment(app,config.DEV_RELOAD==='1'&&config.NODE_ENV==='development');
+const pdfRoot=new URL('../',import.meta.resolve('pdfjs-dist/build/pdf.mjs'));
+for(const name of ['pdf.min.mjs','pdf.worker.min.mjs']) {
+  app.get('/vendor/pdf/'+name,(_req,res)=>res.sendFile(fileURLToPath(new URL('build/'+name,pdfRoot))));
+}
+for(const folder of ['cmaps','standard_fonts','wasm']) {
+  app.use('/vendor/pdf/'+folder,express.static(fileURLToPath(new URL(folder+'/',pdfRoot)),{index:false}));
+}
 app.use(express.static(fileURLToPath(new URL('../web', import.meta.url)), {extensions: ['html']}));
 app.use((error, req, res, next) => {
   if (res.headersSent) return next(error);
@@ -62,18 +75,18 @@ app.use((error, req, res, next) => {
   return res.status(status).json({error: detail});
 });
 
-const server = app.listen(Number(PORT ?? 3000), HOST ?? '0.0.0.0', () => {
-  console.log('AGV FMS V0.4.1 listening on port ' + server.address().port);
+const server = app.listen(PORT, HOST, () => {
+  if (config.LOG_LEVEL === 'info') console.log('AGV FMS V0.4.2 listening on port ' + server.address().port);
   plc.start();
   runtime.start();
 });
-const ws = new WebSocketServer({server, path: '/ws', maxPayload: 8192, perMessageDeflate: false});
+const ws = new WebSocketServer({server, path: '/ws', maxPayload: config.WS_MAX_PAYLOAD_BYTES, perMessageDeflate: false});
 ws.on('connection', socket => {
   let subscription;
   let authenticating = false;
   let sending = false;
   const deny = () => socket.close(1008, 'Access denied');
-  const deadline = setTimeout(() => { if (!subscription) deny(); }, 5000);
+  const deadline = setTimeout(() => { if (!subscription) deny(); }, config.WS_AUTH_TIMEOUT_MS);
   socket.on('error', () => socket.terminate());
   socket.on('message', async raw => {
     if (subscription || authenticating) return deny();
@@ -89,7 +102,7 @@ ws.on('connection', socket => {
   });
   const tick = setInterval(async () => {
     if (!subscription || sending || socket.readyState !== WebSocket.OPEN) return;
-    if (socket.bufferedAmount > 1024 * 1024) return socket.terminate();
+    if (socket.bufferedAmount > config.WS_MAX_BUFFERED_BYTES) return socket.terminate();
     sending = true;
     try {
       const {token, factory} = subscription;
@@ -104,7 +117,7 @@ ws.on('connection', socket => {
     } finally {
       sending = false;
     }
-  }, 350);
+  }, config.WS_UPDATE_INTERVAL_MS);
   socket.on('close', () => {
     clearInterval(tick);
     clearTimeout(deadline);
@@ -128,7 +141,7 @@ lease.on('error', error => {
   void shutdown();
 });
 server.on('error', error => {
-  console.error(error.code==='EADDRINUSE'?'Cổng web '+Number(PORT??3000)+' đang được sử dụng.':'Web server: '+safeCode(error));
+  console.error(error.code==='EADDRINUSE'?'Cổng web '+PORT+' đang được sử dụng.':'Web server: '+safeCode(error));
   process.exitCode = 1;
   void shutdown();
 });

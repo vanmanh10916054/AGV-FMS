@@ -70,7 +70,7 @@ export class SlmpClient {
   #connectTimer;
   #readTimer;
   #metrics={state:'disconnected',requests:0,timeouts:0,errors:0,reconnects:0,connections:0,
-    responseMs:null,lastEndCode:null,lastUpdate:null,lastError:null};
+    successfulReads:0,failedReads:0,responseMs:null,lastEndCode:null,lastUpdate:null,lastError:null};
 
   constructor(config) {this.#config={connectTimeout:1000,readTimeout:1000,...config};}
   get connected() {return this.#metrics.state==='connected';}
@@ -142,12 +142,14 @@ export class SlmpClient {
       try {
         const data=decodeResponse(frame,job.request);
         this.#request=undefined;
+        this.#metrics.successfulReads++;
         this.#metrics.lastError=null;
         job.resolve(data);
       } catch(error) {
         if(error.code!=='END_CODE') return this.#fail(error);
         this.#request=undefined;
         this.#metrics.errors++;
+        this.#metrics.failedReads++;
         this.#metrics.lastError=error.code;
         job.reject(error);
       }
@@ -163,6 +165,7 @@ export class SlmpClient {
     this.#metrics.state='disconnected';
     if(count) {
       this.#metrics.errors++;
+      if(this.#request) this.#metrics.failedReads++;
       this.#metrics.lastError=error.code;
       if(error.code.endsWith('_TIMEOUT')) this.#metrics.timeouts++;
     }

@@ -1,11 +1,18 @@
-# AGV FMS V0.4.1
+# AGV FMS V0.4.2
 
 Ứng dụng SCADA tiếng Việt cho đội xe AGV theo nhà máy. Node.js phục vụ cả Frontend, API và WebSocket. PostgreSQL giữ layout, RFID UINT32, phiên bản tuyến, telemetry và lịch sử. Mitsubishi FX5U là bộ điều khiển. Website đọc SLMP, thiết kế và duyệt cấu hình trên server. [Lịch sử thay đổi](CHANGELOG.md)
 
 ## Cài đặt và chạy trên Windows
 
-1. Cài Node.js 22 trở lên và PostgreSQL Windows cùng phiên bản chính với nguồn hoặc mới hơn. Database nguồn dùng PostgreSQL 16. Dùng trình cài EDB với tài khoản quản trị Windows để tạo Windows Service. Chọn cổng 5433 nếu cổng 5432 đang do bản cũ sử dụng. Đặt mật khẩu riêng trong trình cài. [Trình cài Windows chính thức](https://www.postgresql.org/download/windows/)
-2. Dùng `psql -h localhost -p 5433 -U postgres` để tạo role và database khi cài lần đầu. Các lệnh dưới đây nhập mật khẩu tương tác. Khi di trú, database đích cần trống để restore.
+1. Clone repository và mở thư mục gốc chứa `package.json`. Thay `URL_GIT_CUA_DU_AN` bằng URL clone của repository.
+
+```powershell
+git clone "URL_GIT_CUA_DU_AN" agv-fms
+Set-Location agv-fms
+```
+
+2. Cài Node.js 22.13 trở lên và PostgreSQL Native trên Windows. Với dữ liệu V0.4.1 hiện có, dùng PostgreSQL 16 hoặc mới hơn. Dùng trình cài EDB với quyền quản trị để tạo Windows Service. Có thể chọn cổng 5433 như trong tệp mẫu, hoặc chọn cổng đang dùng rồi cập nhật `DATABASE_URL`. [Trình cài Windows chính thức](https://www.postgresql.org/download/windows/)
+3. Đăng nhập `psql -h localhost -p 5433 -U postgres`, dùng cổng đã chọn, rồi tạo role và database. Lệnh `\password` yêu cầu nhập mật khẩu riêng.
 
 ```sql
 CREATE ROLE agv LOGIN;
@@ -13,18 +20,37 @@ CREATE ROLE agv LOGIN;
 CREATE DATABASE agv OWNER agv;
 ```
 
-3. Với cài mới, sao chép `.env.example` thành `.env` nếu chưa có cấu hình. Đặt `DATABASE_URL`, `JWT_SECRET` dài ít nhất 32 ký tự và `ADMIN_PASSWORD` dài ít nhất 12 ký tự. URL-encode ký tự đặc biệt trong mật khẩu. Khi nâng cấp, giữ nguyên các khóa đang dùng và đặt riêng `DATABASE_URL` mới trong `.env.local` nếu cần. Thứ tự ưu tiên là biến môi trường hiện có, `.env.local`, `.env`, rồi `server/.env`.
-4. Ở thư mục chứa `package.json` gốc, chạy các lệnh dưới đây. Ứng dụng tự kiểm tra PostgreSQL và chạy migration trước khi lắng nghe HTTP. Mở [localhost:3000](http://localhost:3000).
+4. Tạo `.env` ở thư mục gốc và sửa trực tiếp trong trình soạn thảo.
 
 ```powershell
-npm install
+if (!(Test-Path .env)) { Copy-Item .env.example .env }
+node -e "console.log(require('node:crypto').randomBytes(48).toString('hex'))"
+```
+
+   - Đặt `DATABASE_URL` theo role, cổng và database đã tạo. URL-encode các ký tự đặc biệt trong mật khẩu.
+   - Sao chép chuỗi ngẫu nhiên làm `JWT_SECRET`. Chọn `ADMIN_PASSWORD` riêng dài ít nhất 12 ký tự cho tài khoản `admin` khi khởi tạo lần đầu.
+   - Giữ `PLC_MODE=simulation` và `PLC_WRITE_ENABLED=false` cho Development. Giới hạn đọc và lịch sử PLC, giới hạn WebSocket, logging và tùy chọn kiểm thử đều được chú thích trong `.env.example`.
+
+5. Cài dependencies, kiểm tra cấu hình và khởi động. Ứng dụng kiểm tra PostgreSQL và chạy migration trước khi lắng nghe HTTP. Mở [localhost:3000](http://localhost:3000).
+
+```powershell
+npm ci
+npm run env:check
 npm run dev
 ```
 
 `npm run dev` dùng Node.js Watch để khởi động lại Backend. Frontend tự tải lại qua SSE khi tệp thay đổi. WebSocket tự kết nối lại. `npm run start` chạy bình thường. VS Code có cấu hình **AGV FMS · Debug** cho breakpoint và các task dev, test, kiểm tra PostgreSQL và migration.
 
+### Nguồn cấu hình
+
+- Biến môi trường của tiến trình được ưu tiên hơn `.env` gốc. Khi chưa có `.env`, bộ nạp hỗ trợ cấu hình cũ theo thứ tự `.env.local` rồi `server/.env`. Với máy đang dùng cấu hình cũ, chạy `npm run env:check -- --migrate` để tạo `.env` một lần từ các giá trị đang dùng. Lệnh từ chối ghi khi `.env` đã tồn tại. Khởi động lại `npm run dev` sau khi sửa cấu hình.
+- Frontend lấy địa chỉ HTTP và WebSocket từ địa chỉ trang hiện tại. Cấu hình PLC của từng AGV nằm trong PostgreSQL. `PLC_ALLOWED_ENDPOINTS` là danh sách endpoint được phép đọc ở cấp server.
+- `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `PGCONNECT_TIMEOUT` và `PGSSLMODE` do script database tạo cho tiến trình công cụ PostgreSQL. `ProgramFiles` và `LOCALAPPDATA` là biến của Windows. `POSTGRES_PASSWORD` chỉ được tham chiếu trong `compose.yaml` dành cho môi trường cũ.
+- Git bỏ qua các tệp cấu hình thật. Dùng `.env.example` để chia sẻ danh mục và giá trị mẫu.
+
 | Lệnh | Tác dụng |
 | --- | --- |
+| `npm run env:check` | Đối chiếu danh mục của `.env`, `.env.example` và mã nguồn, rồi xác thực cấu hình |
 | `npm run build`, `npm run lint` | Kiểm tra cú pháp JavaScript. Frontend dùng ES module, không cần bundler |
 | `npm test` | Unit test. Đặt `RUN_INTEGRATION=1` để chạy thêm PostgreSQL và Mock PLC |
 | `npm run db:check` | Phiên bản server, cổng, số bản ghi và mã kiểm tra layout |
@@ -37,7 +63,7 @@ Nếu các công cụ PostgreSQL không có trong PATH, đặt `PG_BIN` trỏ đ
 
 ### Máy đã nghiệm thu
 
-Database native hiện được lưu trong `%LOCALAPPDATA%\AGV-FMS\postgresql-16` và lắng nghe loopback cổng 5433. `.env.local` trỏ đến database này. Nếu tiến trình native đã dừng sau khi khởi động Windows, chạy:
+Database native trên máy triển khai hiện tại được lưu trong `%LOCALAPPDATA%\AGV-FMS\postgresql-16` và lắng nghe loopback cổng 5433. `.env` gốc trỏ đến database này. Nếu tiến trình native đã dừng sau khi khởi động Windows, chạy:
 
 ```powershell
 $agvPg = Join-Path $env:LOCALAPPDATA 'AGV-FMS/postgresql-16'
@@ -45,28 +71,36 @@ $agvPg = Join-Path $env:LOCALAPPDATA 'AGV-FMS/postgresql-16'
 npm run dev
 ```
 
-Việc đăng ký Windows Service cần tài khoản quản trị. Có thể cài service trên một cổng trống, chuyển database qua `db:backup` và `db:restore` rồi cập nhật `.env.local` sau khi đối chiếu lại. [Tài liệu Windows Service của PostgreSQL](https://www.postgresql.org/docs/16/app-pg-ctl.html)
+Việc đăng ký Windows Service cần tài khoản quản trị. Có thể cài service trên một cổng trống, chuyển database qua `db:backup` và `db:restore` rồi cập nhật `.env` sau khi đối chiếu lại. [Tài liệu Windows Service của PostgreSQL](https://www.postgresql.org/docs/16/app-pg-ctl.html)
 
-## Di trú từ Docker
+## Khôi phục bản sao PostgreSQL
 
-Docker chỉ xuất hiện trong bước xuất dữ liệu từ hệ thống cũ. Các lệnh cài đặt, khởi động, kiểm thử và vận hành mới ở trên dùng PostgreSQL Native.
-
-1. Kiểm tra phiên bản nguồn và chụp baseline bằng `npm run db:check` khi `DATABASE_URL` còn trỏ nguồn.
-2. Xuất bản dump nguồn và kiểm tra TOC. Nếu cần khớp chính xác mọi cập nhật, dừng tiến trình ứng dụng cũ trước khi tạo bản dump cuối.
-
-```powershell
-docker exec agv-fms-db-1 psql -U agv -d agv -At -c "SHOW server_version"
-docker exec agv-fms-db-1 pg_dump -U agv -d agv -Fc -f /tmp/agv-before-v041.dump
-docker exec agv-fms-db-1 pg_restore --list /tmp/agv-before-v041.dump
-docker cp agv-fms-db-1:/tmp/agv-before-v041.dump .\agv-before-v041.dump
-```
-
-3. Tạo database đích trống trong PostgreSQL Windows. Đặt `DATABASE_URL` đích trong `.env.local`. Chạy `npm run db:restore -- .\agv-before-v041.dump` rồi `npm run db:check`. So sánh số bản ghi và `layoutHash` với nguồn trước khi chạy migration.
-4. Chạy `npm run db:migrate`, kiểm thử rồi khởi động với `npm run dev`. Kiểm tra đăng nhập, layout công bố và nháp, nhóm nhà máy, WebSocket, RFID, tuyến và Simulation. Giữ container và volume nguồn để đối chiếu hoặc rollback. Chỉ dừng nguồn sau khi ứng dụng đích đã qua kiểm tra.
+1. Tạo database đích trống trong PostgreSQL Windows. Đặt `DATABASE_URL` của database đích trong `.env` gốc.
+2. Với bản dump định dạng archive, chạy `npm run db:restore -- .\agv-before-v041.dump` rồi `npm run db:check`. Đối chiếu số bản ghi và `layoutHash` với dữ liệu nguồn.
+3. Chạy `npm run db:migrate` rồi khởi động với `npm run dev`. Kiểm tra đăng nhập, layout đã công bố và nháp, WebSocket, RFID, tuyến và Simulation.
 
 Migration giữ dữ liệu V0.4 và bổ sung các bảng RFID, nhóm tuyến, bước, phiên bản, mapping, nhật ký và bảo trì. Mỗi nhà máy có 78 tuyến và 14 Action mặc định. Seed hỗ trợ nhà máy mới và giữ dữ liệu người dùng.
 
 ## RFID và Lập trình tuyến
+
+### Nhập bản đồ PDF hoặc DXF
+
+1. Mở **Thiết kế Layout → Bản đồ PDF / DXF**. Nhập PDF vector, PDF chứa ảnh scan hoặc DXF văn bản trong Model Space. Chọn trang, dùng con lăn để zoom, kéo bằng nút giữa hoặc Alt để pan, và bấm **Vừa khung**. PDF hiển thị lại vùng đang xem theo mức zoom. Ảnh scan giữ độ phân giải của nguồn.
+2. Chọn mm hoặc m. Nhập khoảng cách thực, bấm **Hiệu chỉnh hai điểm**, rồi chọn hai điểm trên bản vẽ. Điểm đầu giữ nguyên tọa độ. Chỉnh gốc, góc xoay, độ sáng, độ trong suốt và màu Canvas. Khi thay nền, căn chỉnh bản vẽ với các tọa độ đã có trước khi công bố.
+3. Với DXF, tìm và chọn layer đường AGV. Có thể sao chép các Line, Polyline và Arc của layer vào nháp CAD, chọn hình học cần dùng, rồi chuyển sang Navigation Graph bằng công cụ có sẵn. Danh mục RFID có các chế độ bắt điểm Endpoint, Midpoint, Intersection và Nearest. Bật **Đặt RFID trên bản đồ**, bấm lên vị trí, nhập UID và lưu.
+4. Lưu nháp rồi công bố nền cho nhà máy. Mỗi phiên bản lưu tệp gốc trên PostgreSQL, trang, thông số căn chỉnh và revision của layout lúc tải lên. Có thể tải file gốc, lưu trữ hoặc tạo nháp từ phiên bản cũ. RFID và tuyến giữ tọa độ theo layout của nhà máy khi thay nền.
+5. Chọn RFID theo thứ tự trên **Lập trình tuyến** rồi gán Action. Với nền PDF, thẻ chưa liên kết Navigation Graph tạo cảnh báo hình học. Đường nét đứt thể hiện thứ tự thẻ để tham chiếu. **PLC Preview** giữ nguyên ánh xạ bộ nhớ và cơ chế kiểm tra.
+
+PDF và DXF tối đa 12 MiB, tối đa 200 phiên bản mỗi nhà máy. PDF hỗ trợ tối đa 500 trang, dùng bộ giải mã trên Web Worker. DXF xử lý mm/m, block lồng nhau, đường cong và chữ. Ellipse và spline được xấp xỉ bằng đa tuyến. Dimension dùng block hiển thị nếu có. Hatch chỉ hiển thị biên đa tuyến. Kiểu nét nâng cao, vùng tô, Paper Space, DXF nhị phân, DWG và các thực thể không được liệt kê trong bản xem trước có phạm vi hỗ trợ giới hạn hoặc bị bỏ qua. Chỉ lưu bản vẽ nội bộ trong PostgreSQL và các bản sao lưu được quản lý của nhà máy.
+
+### Kiểm thử một AGV với PLC thật
+
+- Giữ cấu hình mặc định Simulation. Khi kiểm thử, đặt `PLC_MODE=read-only` và `PLC_ALLOWED_ENDPOINTS` cho đúng một endpoint trong cửa sổ PowerShell chạy thử. Sau khi xác nhận cổng và chế độ Binary 3E trong GX Works3, vào **Kết nối PLC**, chọn một AGV, nhập endpoint, chọn **PLC chỉ đọc** và **PLC thật riêng cho AGV này**. Các AGV còn lại có thể tiếp tục Simulation.
+- Bắt đầu với chu kỳ dài hơn 200 ms để theo dõi tải. Giá trị mặc định khi tạo kết nối là 200 ms, timeout TCP 3.000 ms và timeout đọc 1.500 ms. Kiểm tra response time, số lượt đọc thành công, thất bại, timeout, reconnect và End Code trong **Chẩn đoán truyền thông**.
+- Đặt tag `D20` kiểu UINT16 cho Route đã chọn. Trạng thái tuyến đang thực hiện dùng các tag nhóm/tuyến đã đối chiếu chương trình PLC. Xác nhận với GX Works3 trước khi đặt địa chỉ RFID hiện tại, kiểu UINT32 và thứ tự word. **PLC Preview → Đọc đối chiếu** đọc D1002–D1049 và D1052–D1099. So sánh theo kiểu Action và thứ tự word đã cấu hình.
+- Bản đồ dùng RFID đọc thành công gần nhất để đặt AGV. Khi mất kết nối, vị trí gần nhất hiển thị dạng cũ với trạng thái Offline hoặc Stale. Driver PLC thật chỉ gửi lệnh đọc. [Tài liệu SLMP của Mitsubishi Electric](https://dl.mitsubishielectric.com/dl/fa/document/manual/plcf/jy997d56001/jy997d56001k.pdf)
+
+Trong phiên kiểm thử V0.4.2, FX5U trả End Code `0x0000` cho D20, D1002–D1049 và D1052–D1099. D20 và cả hai dải word trả về 0 tại thời điểm đọc. WebSocket nhận D20 từ một AGV thử ở chu kỳ 1.200 ms. Địa chỉ RFID hiện tại, thứ tự word, kiểu Action, tải truyền thông dài hạn và đối chiếu GX Works3 vẫn cần xác nhận trên hệ thống thật.
 
 - **Danh mục RFID** lưu số thẻ và UID độc lập. UID nhận Decimal hoặc HEX từ 0 đến 4294967295. Kéo thẻ trên mặt bằng để đổi tọa độ rồi lưu. Có thể tìm kiếm, phóng đến thẻ, bật tên/số/UID và nhập/xuất CSV/JSON. **Đưa vào nháp CAD** đưa thẻ vào bản nháp chung để kỹ sư nối Navigation Graph và công bố.
 - **Lập trình tuyến** có Route 01–60, Back 01–03, Wait 01–06, Charging 01–03 và Out 01–06. Chọn thẻ trên mặt bằng, gán Action cho từng bước, chèn, kéo đổi thứ tự hoặc sao chép. Một UID có thể lặp hoặc dùng Action khác trong cùng tuyến và giữa các tuyến. Có thể xem so sánh, mô phỏng hình học và khôi phục lịch sử. Khi layout đã đổi, chọn **Dùng layout hiện tại** và kiểm tra lại.
@@ -152,7 +186,7 @@ npm run dev
 - Biến `PLC_ALLOWED_ENDPOINTS` dành cho quản trị máy chủ, dùng danh sách `IP:cổng` hoặc `CIDR:cổng` phân cách bằng dấu phẩy. Ví dụ `10.20.30.0/24:5000` và `[fd12:3456::/64]:5000`. Danh sách trống giữ toàn bộ endpoint PLC ngoài phạm vi truy cập. Hiệu lực áp dụng cho polling và nút kiểm tra, kể cả cấu hình chuyển từ phiên bản cũ.
 - SLMP dùng TCP Binary 3E, lệnh đọc `0401` với subcommand `0000` cho Word và `0001` cho Bit. Driver hỗ trợ D, M, R, SD, SM, X, Y, W và B trong phạm vi CPU được cấu hình. X/Y nhập theo bát phân và B/W theo thập lục phân. `D100.3` đọc bit 3 của Word theo chỉ số thập phân 0–15. Thiết bị từ xa kiểm tra vùng thanh ghi có thực và báo end code. [Tài liệu SLMP của Mitsubishi Electric](https://dl.mitsubishielectric.com/dl/fa/document/manual/plcf/jy997d56001/jy997d56001k.pdf)
 - Các nhóm mặc định đọc RFID/trạng thái/lỗi 200 ms, motor/PID 500 ms, điện áp/dòng 1.000 ms, SOC 2.000 ms và cấu hình 5.000 ms. Có thể chỉnh trên tag. Chu kỳ tối thiểu trên kết nối áp dụng cho mọi tag của AGV.
-- Chỉ khi cả nhà máy và kết nối ở **PLC chỉ đọc**, kết nối được bật, có tag và endpoint nằm trong danh sách cho phép thì polling mới mở TCP. Giá trị mặc định của `PLC_MAX_CONNECTIONS` và `PLC_MAX_REQUESTS` lần lượt là 32 và 8. Kiểm tra thủ công dùng cùng giới hạn chung và chỉ đọc một tag thuộc cấu hình đã lưu.
+- Polling mở TCP khi server cho phép đọc, kết nối có tag đang bật và endpoint hợp lệ. Chế độ chỉ đọc áp dụng theo nhà máy hoặc được bật riêng cho AGV. Giá trị mặc định của `PLC_MAX_CONNECTIONS` và `PLC_MAX_REQUESTS` lần lượt là 32 và 8. Kiểm tra thủ công dùng cùng giới hạn chung và ưu tiên tag D20 nếu đã cấu hình.
 - **Giám sát Realtime** và **Chi tiết AGV** dùng cache WebSocket theo nhà máy. Tag có giá trị, timestamp và chất lượng GOOD, STALE hoặc BAD. Bản đồ giữ vị trí RFID cuối xác nhận, đánh dấu RFID lạ và thể hiện hướng hoặc đích khi có dữ liệu. Để tô tuyến xác nhận, gán **Mã tuyến PLC** trong thuộc tính tuyến CAD và ánh xạ tín hiệu **Mã tuyến xác nhận**. Cấu hình di trú có thể nhận quy ước cũ `P<số RFID>`. Kết nối mới dùng mã RFID khai báo trên layout công bố.
 - **Xu hướng lịch sử** đọc các mẫu GOOD đã lấy xuống theo `PLC_HISTORY_INTERVAL_MS` (mặc định 15.000 ms). `PLC_HISTORY_RETENTION_DAYS` (mặc định 30) áp dụng cho mẫu, sự kiện truyền thông và cảnh báo đã kết thúc. Cảnh báo đang mở được giữ lại. Dữ liệu polling tốc độ cao ở trong bộ nhớ.
 - Website phục vụ giám sát. Mạch an toàn và chức năng dừng khẩn do PLC và thiết bị an toàn chuyên dụng đảm nhiệm. Chế độ PLC chỉ đọc phát yêu cầu đọc và vô hiệu hóa điều phối tác vụ tại nhà máy.
@@ -160,11 +194,10 @@ npm run dev
 ## Kiểm thử
 
 ```powershell
-Set-Location D:\Projects\AGV-FMS\agv-fms
 npm test
 $env:RUN_INTEGRATION = '1'
 npm test
 Remove-Item Env:RUN_INTEGRATION
 ```
 
-Kiểm thử tích hợp dùng schema PostgreSQL độc lập và Mock FX5U trên loopback. Các bài V0.4.1 kiểm tra giới hạn UINT32, graph có hướng, Publish, địa chỉ được bảo vệ, Mock Transfer, sự cố mất kết nối, mismatch, bảo trì và phân quyền. Các bài kiểm tra bao gồm migration, phân quyền API/WebSocket, bản nháp CAD, Simulation, Word/Bit, phân mảnh TCP, end code, timeout, reconnect, nhiều PLC mất kết nối, RFID lạ, chống lặp cảnh báo, lịch sử và xác nhận. Tài khoản PostgreSQL cần quyền tạo schema.
+Kiểm thử tích hợp dùng schema PostgreSQL độc lập và Mock FX5U trên loopback. Bao gồm phân quyền file/API/WebSocket, nhập và thay thế bản đồ, UID UINT32, PLC Preview, Simulation cùng AGV chỉ đọc, end code, timeout, reconnect, lịch sử và các bài hồi quy CAD/RFID. Tài khoản PostgreSQL cần quyền tạo schema.

@@ -12,6 +12,6 @@ export const signals={
 export const dataTypes=['BOOL','INT16','UINT16','INT32','UINT32','FLOAT32'];
 export const connectionDefaults={
   host:'',port:5000,network:0,pc:255,moduleIo:1023,station:0,monitoringTimer:16,pollInterval:200,
-  connectTimeout:1000,readTimeout:800,heartbeatTimeout:5000,mode:'read-only',enabled:false,
+  connectTimeout:3000,readTimeout:1500,heartbeatTimeout:5000,mode:'read-only',enabled:false,standalone:false,
   statusIdle:0,statusRunning:1,statusCharging:2,statusFault:3
 };

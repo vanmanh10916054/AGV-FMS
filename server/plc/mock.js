@@ -2,6 +2,7 @@ import {createServer} from 'node:net';
 import {setTimeout as delay} from 'node:timers/promises';
 import {once} from 'node:events';
 import {pathToFileURL} from 'node:url';
+import {EnvironmentError, environment} from '../../scripts/env.js';
 import {devices,maxRead} from '../slmp.js';
 
 export async function mockPlc(options={}) {
@@ -75,7 +76,15 @@ export async function mockPlc(options={}) {
 }
 
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url) {
-  const mock=await mockPlc({port:Number(process.env.MOCK_PLC_PORT??15000)});
+  let port;
+  try {
+    port=environment('mock').MOCK_PLC_PORT;
+  } catch (error) {
+    if (!(error instanceof EnvironmentError)) throw error;
+    console.error(error.message);
+    process.exit(1);
+  }
+  const mock=await mockPlc({port});
   mock.setWord('D',9000,78);mock.setWord('D',9001,2);mock.setWord('D',9002,0);
   mock.setWord('D',9010,2);mock.setWord('D',9011,0);
   mock.setWord('D',9003,0);mock.setBit('M',10,0);
