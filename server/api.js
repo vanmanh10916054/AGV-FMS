@@ -10,6 +10,9 @@ import {requireEndpoint} from './plc/config.js';
 import {registerJournalApi} from './plc/journal-api.js';
 import {registerRfidApi} from './programming/rfid-api.js';
 import {seedFactoryProgramming} from './programming/store.js';
+import {seedRoutes} from './programming/routes-store.js';
+import {registerRoutesApi} from './programming/routes-api.js';
+import {registerActivity} from './programming/activity.js';
 
 const handle = action => (req, res, next) => Promise.resolve(action(req, res, next)).catch(next);
 const reject = (status, detail) => { throw new HttpError(status, detail); };
@@ -26,7 +29,7 @@ export function authentication(db, secret) {
   };
 }
 
-export function createApi(db, runtime, secret, authenticate,plcService) {
+export function createApi(db, runtime, secret, authenticate,plcService,mock) {
   const api = express.Router();
   const scope = (role, action) => handle(async (req, res) => {
     const factory = req.params.f;
@@ -77,6 +80,7 @@ export function createApi(db, runtime, secret, authenticate,plcService) {
       await client.query('INSERT INTO layouts(factory,body) VALUES($1,$2)', [code, defaultLayout]);
       await seedCadVersion(client,code,defaultLayout,req.user.username);
       await seedFactoryProgramming(client,code);
+      await seedRoutes(client,code);
     });
     res.sendStatus(201);
   }));
@@ -155,6 +159,8 @@ export function createApi(db, runtime, secret, authenticate,plcService) {
 
   registerCadApi(api,scope,db);
   registerRfidApi(api,scope,db);
+  registerRoutesApi(api,scope,db,plcService,mock);
+  registerActivity(api,scope,db,runtime);
   registerPlcApi(api,scope,db,plcService);
   registerJournalApi(api,scope,db,plcService);
   api.put('/f/:f/layout', scope('engineer', async (req, res, factory) => {
@@ -246,6 +252,7 @@ export function createApi(db, runtime, secret, authenticate,plcService) {
         const pending = await client.query("SELECT 1 FROM tasks WHERE factory=$1 AND status='simulated_assigned' LIMIT 1", [factory]);
         if (pending.rowCount) reject(409, 'Chờ các xe hoàn thành nhiệm vụ trước khi đổi chế độ.');
         if (mode === 'read-only') {
+          if(!plcService.readEnabled) reject(409,'Máy chủ đang đặt PLC_MODE=simulation.');
           const {rows} = await client.query('SELECT config FROM plc_connections WHERE factory_id=$1', [factory]);
           if (!rows.some(({config}) => config.enabled && config.mode==='read-only' && plcService.allows(config.host,config.port))) {
             reject(409, 'Cần ít nhất một kết nối PLC chỉ đọc được bật và có IP/cổng được phép.');

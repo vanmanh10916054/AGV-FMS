@@ -82,7 +82,7 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
 
   child = spawn(process.execPath,['index.js'],{stdio:['ignore','pipe','pipe'],env:{...process.env,
     DATABASE_URL:url.href,JWT_SECRET:randomBytes(48).toString('hex'),ADMIN_PASSWORD:'unused-bootstrap-password',
-    HOST:'127.0.0.1',PORT:'0',PLC_ALLOWED_ENDPOINTS:'127.0.0.1:'+fake.address().port,PLC_HISTORY_INTERVAL_MS:'1000'}});
+    HOST:'127.0.0.1',PORT:'0',PLC_MODE:'read-only',PLC_ALLOWED_ENDPOINTS:'127.0.0.1:'+fake.address().port,PLC_HISTORY_INTERVAL_MS:'1000'}});
   let stdout = '', stderr = '';
   child.stdout.on('data',chunk => {stdout += chunk;});
   child.stderr.on('data',chunk => {stderr += chunk;});
@@ -108,6 +108,54 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
   assert.equal(saved.tasks[0].assignment.vehicle,'NM1-AGV-1');
   assert.deepEqual((await api('/me',200,engineer)).access.NM1,['engineer','operator']);
   assert.equal((await api('/factories',200,admin)).length,5);
+  await api('/factories',201,admin,'POST',{code:'QA41',name:'Route tests'});
+  const qa='/f/QA41';
+  const catalog=await api(qa+'/programming',200,admin);
+  assert.equal(catalog.routes.length,78);
+  assert.equal(catalog.mappings.back.selectorDevice,null);
+  assert.equal(catalog.mappings.route.selectorDevice,'D20');
+  const route41=catalog.routes.find(item=>item.group==='route'&&item.number===1);
+  await api(qa+'/rfids',403,engineer);
+  await api(qa+'/layout',204,admin,'PUT',{nodes:[
+    {id:'A41',x:100,y:100,rfid:3100567801},{id:'M41',x:200,y:100},{id:'B41',x:300,y:100,rfid:4294967295}
+  ],edges:[{from:'A41',to:'M41',oneWay:true},{from:'M41',to:'B41',oneWay:true}]});
+  const card41={cardNumber:6,name:'Thẻ 0',uid:0,x:120,y:115};
+  const cardCreated=await api(qa+'/rfids',200,admin,'POST',card41);
+  assert.equal(cardCreated.uid,0);
+  await api(qa+'/rfids',409,admin,'POST',{...card41,cardNumber:7});
+  await api(qa+'/rfids/'+cardCreated.id+'/cad-draft',200,admin,'POST');
+  assert.ok((await api(qa+'/cad',200,admin)).layout.nodes.some(node=>node.rfid===0));
+  const [tagA,tagB]= (await api(qa+'/rfids',200,admin)).filter(card=>card.nodeId);
+  assert.equal(tagB.uid,4294967295);
+  const path41=qa+'/programming/route/'+route41.id;
+  await api(qa+'/programming/mapping/route',200,admin,'PUT',{
+    wordOrder:'low-high',actionType:'UINT16',unused:'preserve',termination:'Fixture kết thúc demo'});
+  const draft41=await api(path41,200,admin,'PUT',{...route41,layoutVersion:1,steps:[
+    {rfidId:tagA.id,action:1},{rfidId:tagB.id,action:5},{rfidId:tagB.id,action:13}
+  ]});
+  assert.equal(draft41.validation.canPublish,true);
+  await api(path41,400,admin,'PUT',{...draft41.route,steps:Array.from({length:25},()=>({rfidId:tagA.id,action:1}))});
+  await api(path41,409,admin,'PUT',{...draft41.route,revision:0});
+  const program41=await api(path41+'/publish',200,admin,'POST',{revision:draft41.route.revision});
+  assert.equal(program41.steps[2].uid,4294967295);
+  const preview41=await api(path41+'/preview',200,admin,'POST');
+  assert.equal(preview41.rows.length,24);
+  assert.equal(preview41.rows.at(-1).rfidAddress,'D1048–D1049');
+  assert.equal(preview41.rows[1].hex,'0xFFFFFFFF');
+  assert.equal(preview41.rows[0].status,'Unknown');
+  assert.equal((await api(path41+'/mock-transfer',200,admin,'POST',{revision:program41.revision,scenario:'ok'})).committed,true);
+  assert.equal((await api(path41+'/mock-transfer',200,admin,'POST',{revision:program41.revision,scenario:'mismatch'})).committed,false);
+  assert.equal((await api(path41+'/mock-transfer',200,admin,'POST',{revision:program41.revision,scenario:'disconnect'})).committed,false);
+  const restored41=await api(path41+'/restore/1',200,admin,'POST',{revision:program41.revision});
+  assert.equal(restored41.status,'draft');
+  await api(path41+'/publish',200,admin,'POST',{revision:restored41.revision});
+  assert.ok((await api(path41+'/versions',200,admin)).some(version=>version.state==='archived'));
+  assert.ok((await api(qa+'/programming/audit',200,admin)).some(event=>event.event==='MOCK_TRANSFER'));
+  await api(qa+'/activity/maintenance',204,admin,'POST',{title:'Fixture kiểm tra',dueDate:'2026-01-01'});
+  assert.equal((await api(qa+'/activity/kpi',200,admin)).due,1);
+  const [maintenance]=await api(qa+'/activity/maintenance',200,admin);
+  await api(qa+'/activity/maintenance/'+maintenance.id+'/complete',204,admin,'POST');
+  assert.equal((await api(qa+'/activity/kpi',200,admin)).due,0);
   await api('/f/NM1/state',401,null);
   await api('/factories',201,admin,'POST',{code:'NM10',name:'Test factory'});
   await api('/users',201,admin,'POST',{username:'mixed',password,access:{NM1:['viewer'],NM3:['operator'],NM10:['engineer']}});

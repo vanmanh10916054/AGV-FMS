@@ -1,7 +1,7 @@
 import bcrypt from 'bcryptjs';
 
 export const starterFactories = ['NM1', 'NM3', 'NM9', 'CN8', 'ATI'];
-export const roleNames = ['viewer', 'engineer', 'operator', 'admin', 'plc_config'];
+export const roleNames = ['viewer', 'engineer', 'operator', 'admin', 'plc_config','route_publish'];
 export const defaultLayout = {
   nodes: [{id: 'P1', x: 100, y: 100}, {id: 'P2', x: 400, y: 100}, {id: 'P3', x: 400, y: 300}],
   edges: [{from: 'P1', to: 'P2'}, {from: 'P2', to: 'P3'}]
@@ -102,7 +102,7 @@ export async function identity(db, username) {
 export function can(user, factory, role = 'viewer') {
   if (!user?.factories.includes(factory)) return false;
   const grants = Object.hasOwn(user.access, factory) ? user.access[factory] : [];
-  if(role==='plc_config') return user.systemAdmin||grants.includes('admin')||grants.includes('engineer')&&grants.includes(role);
+  if(role==='plc_config'||role==='route_publish') return user.systemAdmin||grants.includes('admin')||grants.includes('engineer')&&grants.includes(role);
   return user.systemAdmin || grants.includes('admin') || (role === 'viewer' ? grants.length > 0 : grants.includes(role));
 }
 

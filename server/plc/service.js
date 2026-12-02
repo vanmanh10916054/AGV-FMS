@@ -5,6 +5,9 @@ import {advance,buildBatches,prepareTags} from './polling.js';
 import {keyFor,plcVehicle} from './projection.js';
 import {loadPlc} from './store.js';
 import {createJournal} from './journal.js';
+import {loadPrograms,projectRoute} from '../programming/monitor.js';
+import {RFID_START,ACTION_START} from '../../web/programming/encoder.js';
+import {validUID} from '../../web/programming/model.js';
 
 const limit=(value,low,high,fallback)=>Number.isInteger(Number(value))&&String(value).length?
   Math.max(low,Math.min(high,Number(value))):fallback;
@@ -21,12 +24,16 @@ function statusFor(agent,allows) {
 
 export function createPlcService(db,options={}) {
   const allows=endpointPolicy(options.endpoints);
+  const readEnabled=options.readEnabled!==false;
   const maxConnections=limit(options.maxConnections,1,256,32);
   const maxRequests=limit(options.maxRequests,1,maxConnections,Math.min(8,maxConnections));
-  const load=options.load??(()=>loadPlc(db));
+  const load=options.load??(async()=>{
+    const [data,programs]=await Promise.all([loadPlc(db),loadPrograms(db)]);
+    return {...data,programs};
+  });
   const agents=new Map(),probes=new Map(),jobs=new Set();
   const journal=db?createJournal(db,options):null;
-  let layouts=new Map(),refreshing,refreshAt=0,revision=0,timer,running=false,active=0,loaded=false,journalJob,journalAt=0;
+  let layouts=new Map(),programs=new Map(),refreshing,refreshAt=0,revision=0,timer,running=false,active=0,loaded=false,journalJob,journalAt=0;
 
   function info(agent) {
     const config=agent.config;
@@ -36,7 +43,10 @@ export function createPlcService(db,options={}) {
   }
   function snapshot(factory) {
     const layout=layouts.get(factory);
-    return [...agents.values()].filter(agent=>agent.row.factory===factory).map(agent=>plcVehicle(agent,layout));
+    return [...agents.values()].filter(agent=>agent.row.factory===factory).map(agent=>{
+      const vehicle=plcVehicle(agent,layout);
+      return {...vehicle,...projectRoute(vehicle,programs.get(factory)??[],layout?.revision)};
+    });
   }
   function disconnect(agent) {
     agent.active=false;
@@ -49,10 +59,11 @@ export function createPlcService(db,options={}) {
       if(generation!==revision||!running) return;
       const found=new Set();
       layouts=data.layouts;
+      programs=data.programs??new Map();
       for(const row of data.rows) {
         const key=keyFor(row.factory,row.id),previous=agents.get(key);
         const config=row.config;
-        const allowed=Boolean(config?.enabled&&config.mode==='read-only'&&allows(config.host,config.port));
+        const allowed=Boolean(readEnabled&&config?.enabled&&config.mode==='read-only'&&allows(config.host,config.port));
         const sameConfig=previous&&same(previous.config,config);
         const agent=sameConfig?previous:{row,config,items:[],retryAt:0,failures:0,lastStart:0,generation:0};
         if(previous&&!sameConfig) disconnect(previous);
@@ -96,6 +107,7 @@ export function createPlcService(db,options={}) {
         for(const item of batch.items) {
           let value=decodeTag(item.tag,item.device,values,item.device.address-batch.address);
           if(item.tag.signal==='soc'&&(typeof value!=='number'||value<0||value>100)) value=null;
+          if(['rfid','targetRfid'].includes(item.tag.signal)&&!validUID(value)) value=null;
           item.sample={value,timestamp:at,quality:value===null?'BAD':'GOOD'};
           item.failed=false;
           if(item.tag.signal==='heartbeat'&&value!==null&&agent.heartbeat?.value!==value) agent.heartbeat={value,at};
@@ -141,6 +153,7 @@ export function createPlcService(db,options={}) {
   }
 
   async function test(factory,id,config,tags) {
+    if(!readEnabled) throw new HttpError(409,'Máy chủ đang đặt PLC_MODE=simulation. Bật read-only sau khi xác nhận endpoint.');
     const tag=tags.find(tag=>tag.enabled);
     if(!tag) throw new HttpError(409,'Cần ít nhất một tag đang bật để kiểm tra đọc SLMP.');
     if(!allows(config.host,config.port)) throw new HttpError(403,'IP và cổng PLC chưa được máy chủ cho phép.');
@@ -158,8 +171,30 @@ export function createPlcService(db,options={}) {
     } finally {client.close();probes.delete(key);}
   }
 
+  async function preview(factory,id) {
+    if(!readEnabled) throw new HttpError(409,'Máy chủ đang ở chế độ Simulation.');
+    const agent=agents.get(keyFor(factory,id));
+    if(!agent?.active||!agent.client||!plcVehicle(agent,layouts.get(factory)).online||
+      Date.now()-(agent.lastOK??0)>5000) throw new HttpError(409,'AGV chưa có phản hồi PLC đủ mới tại nhà máy.');
+    if(agent.busy||active+probes.size>=maxRequests||!agent.client.open) throw new HttpError(429,'Đường đọc PLC đang bận. Thử lại sau.');
+    const generation=agent.generation;
+    active++;agent.busy=true;
+    const words={};
+    try {
+      for(const address of [RFID_START,ACTION_START]) {
+        if(!agent.active||generation!==agent.generation) throw Error('PLC changed');
+        const data=await agent.client.read({family:'D',mode:'word',address,count:48});
+        data.forEach((word,index)=>{words[address+index]=word;});
+      }
+      if(!agent.active||generation!==agent.generation) throw Error('PLC changed');
+      return {words,at:new Date().toISOString()};
+    } catch {
+      throw new HttpError(502,'Không đọc đủ hai mảng PLC trên cùng kết nối.');
+    } finally {active--;agent.busy=false;}
+  }
+
   return {
-    allows,test,snapshot,inspect:factory=>[...agents.values()].filter(agent=>agent.row.factory===factory).map(info),
+    allows,test,preview,readEnabled,snapshot,inspect:factory=>[...agents.values()].filter(agent=>agent.row.factory===factory).map(info),
     changed(factory,id,close=true) {
       revision++;refreshAt=0;
       for(const agent of agents.values()) if(agent.row.factory===factory&&(id===undefined||agent.row.id===id)) {

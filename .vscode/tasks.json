@@ -1,8 +1,10 @@
 {
   "version": "2.0.0",
   "tasks": [
+    {"label": "AGV FMS · Start Development", "type": "npm", "script": "dev", "isBackground": true, "problemMatcher": []},
     {"label": "AGV FMS · Test", "type": "npm", "script": "test", "group": "test"},
     {"label": "AGV FMS · Build", "type": "npm", "script": "build", "group": "build"},
-    {"label": "AGV FMS · PostgreSQL check", "type": "npm", "script": "db:check", "problemMatcher": []}
+    {"label": "AGV FMS · PostgreSQL check", "type": "npm", "script": "db:check", "problemMatcher": []},
+    {"label": "AGV FMS · Database Migration", "type": "npm", "script": "db:migrate", "problemMatcher": []}
   ]
 }

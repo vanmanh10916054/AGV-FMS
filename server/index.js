@@ -7,6 +7,7 @@ import {createRuntime} from './runtime.js';
 import {can} from './store.js';
 import {lockDatabase,migrateDatabase} from './database.js';
 import {registerDevelopment} from './development.js';
+import {createMockRouteTransfer} from './programming/mock-transfer.js';
 import {createPlcService} from './plc/service.js';
 
 const {DATABASE_URL, JWT_SECRET, ADMIN_PASSWORD, HOST, PORT} = process.env;
@@ -28,6 +29,7 @@ try {
 }
 
 const plc = createPlcService(db,{endpoints:process.env.PLC_ALLOWED_ENDPOINTS,
+  readEnabled:process.env.PLC_MODE==='read-only',
   maxConnections:process.env.PLC_MAX_CONNECTIONS,maxRequests:process.env.PLC_MAX_REQUESTS,
   historyInterval:process.env.PLC_HISTORY_INTERVAL_MS,retentionDays:process.env.PLC_HISTORY_RETENTION_DAYS});
 const runtime = createRuntime(db,plc);
@@ -42,12 +44,16 @@ app.use((req, res, next) => {
   });
   next();
 });
-app.use('/api', express.json({limit: '12mb'}), createApi(db, runtime, JWT_SECRET, authenticate,plc));
+app.use('/api', express.json({limit: '12mb'}), createApi(db, runtime, JWT_SECRET, authenticate,plc,createMockRouteTransfer()));
 const stopDevelopment=registerDevelopment(app,process.env.DEV_RELOAD==='1'&&process.env.NODE_ENV==='development');
 app.use(express.static(fileURLToPath(new URL('../web', import.meta.url)), {extensions: ['html']}));
 app.use((error, req, res, next) => {
   if (res.headersSent) return next(error);
-  if (error.code === '23505') return res.status(409).json({error: 'Mã hoặc tên tài khoản đã tồn tại.'});
+  if (error.code === '23505') {
+    const detail=error.constraint?.includes('rfid_nodes')?'UID, số thẻ hoặc điểm CAD đã tồn tại trong nhà máy.':
+      error.constraint?.includes('routes')?'Số tuyến đã có trong nhóm.':'Mã hoặc tên đã tồn tại.';
+    return res.status(409).json({error:detail});
+  }
   const status = error.status ?? 500;
   if (status >= 500) console.error('HTTP request failed:',safeCode(error));
   const detail = status === 413 ? 'Tệp hoặc dữ liệu vượt giới hạn tải lên.' :
@@ -57,7 +63,7 @@ app.use((error, req, res, next) => {
 });
 
 const server = app.listen(Number(PORT ?? 3000), HOST ?? '0.0.0.0', () => {
-  console.log('AGV FMS V0.4 listening on port ' + server.address().port);
+  console.log('AGV FMS V0.4.1 listening on port ' + server.address().port);
   plc.start();
   runtime.start();
 });

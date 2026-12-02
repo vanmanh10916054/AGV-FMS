@@ -68,7 +68,7 @@ export async function loadPlc(db) {
     FROM vehicles v JOIN factories f ON f.code=v.factory
       LEFT JOIN plc_connections c ON c.factory_id=v.factory AND c.vehicle_id=v.id
     WHERE f.mode='read-only' ORDER BY v.factory,v.id`);
-  const {rows:layouts}=await db.query(`SELECT l.factory,l.body->'nodes' AS nodes,l.body->'edges' AS edges
+  const {rows:layouts}=await db.query(`SELECT l.factory,l.revision,l.body->'nodes' AS nodes,l.body->'edges' AS edges
     FROM layouts l JOIN factories f ON f.code=l.factory WHERE f.mode='read-only'`);
   return {rows,layouts:new Map(layouts.map(row=>[row.factory,row]))};
 }

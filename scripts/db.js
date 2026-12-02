@@ -1,9 +1,11 @@
-import pg from 'pg';
 import {spawnSync} from 'node:child_process';
 import {existsSync,mkdirSync,readdirSync} from 'node:fs';
 import {resolve,dirname,join} from 'node:path';
 import {loadEnvironment,root} from './env.js';
-import {databaseFingerprint,lockDatabase,migrateDatabase} from '../server/database.js';
+import {databaseFingerprint,lockDatabase,migrateDatabase,openDatabase} from '../server/database.js';
+import {seedFactoryProgramming} from '../server/programming/store.js';
+import {seedRoutes} from '../server/programming/routes-store.js';
+import {transaction} from '../server/store.js';
 
 loadEnvironment();
 const [operation,filename]=process.argv.slice(2);
@@ -37,14 +39,36 @@ const fromUrl=url=>({...process.env,PGHOST:url.hostname.replace(/^\[|\]$/g,''),P
 
 async function main() {
   const {url,value}=connection();
-  const appDb=new pg.Pool({connectionString:value,connectionTimeoutMillis:5000});
+  const appDb=openDatabase(value);
   try {
     if(operation==='check') {
       const {rows:[row]}=await appDb.query("SELECT current_setting('server_version') AS version,inet_server_port() AS port");
       console.log(JSON.stringify({serverVersion:row.version,port:row.port,...await databaseFingerprint(appDb)}));
     } else if(['init','migrate','seed'].includes(operation)) {
+      if(operation==='init'&&process.env.DATABASE_ADMIN_URL) {
+        const adminUrl=new URL(process.env.DATABASE_ADMIN_URL);
+        if(adminUrl.hostname!==url.hostname||(adminUrl.port||'5432')!==(url.port||'5432')) throw Error('DATABASE_ADMIN_URL phải cùng máy chủ PostgreSQL.');
+        const dbName=decodeURIComponent(url.pathname.slice(1)),owner=decodeURIComponent(url.username);
+        const quote=value=>'"'+value.replaceAll('"','""')+'"';
+        if(!dbName||!owner||[dbName,owner].some(value=>value.includes('\0')||Buffer.byteLength(value)>63)) throw Error('Tên database hoặc role không hợp lệ.');
+        const admin=openDatabase(adminUrl.href);
+        try {
+          if(!(await admin.query('SELECT 1 FROM pg_database WHERE datname=$1',[dbName])).rowCount) {
+            await admin.query('CREATE DATABASE '+quote(dbName)+' OWNER '+quote(owner));
+          }
+        } finally {await admin.end();}
+      }
       const lease=await lockDatabase(appDb);
-      try {await migrateDatabase(appDb,process.env.ADMIN_PASSWORD);}
+      try {
+        await migrateDatabase(appDb,process.env.ADMIN_PASSWORD);
+        if(operation==='seed') await transaction(appDb,async client=>{
+          const {rows}=await client.query('SELECT factory FROM layouts ORDER BY factory');
+          for(const row of rows) {
+            await seedFactoryProgramming(client,row.factory);
+            await seedRoutes(client,row.factory);
+          }
+        });
+      }
       finally {lease.release(true);}
       console.log('Đã chạy migration và seed mặc định theo cách có thể chạy lại.');
     } else if(operation==='backup') {

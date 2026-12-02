@@ -4,6 +4,9 @@ import {
 } from './ui.js';
 import {mountMap} from './map.js';
 import {mountPlcSettings,mountAgvDetail,mountPlcJournal,positionLabel} from './plc-pages.js';
+import {mountRfidPage} from './programming/rfid.js';
+import {mountRoutePage} from './programming/routes.js';
+import {mountActivity} from './programming/activity.js';
 import {mountCad} from './cad/editor.js';
 import {installCommands} from './cad/commands.js';
 import {installFiles} from './cad/files.js';
@@ -16,14 +19,18 @@ export const groups = [
     ['fleet','Giám sát Realtime','agv','Theo dõi vị trí, mức pin và kết nối từng xe.'],
     ['map','Bản đồ Realtime','map','Theo dõi vị trí RFID đã xác nhận và tuyến của AGV.'],
     ['agv-detail','Chi tiết AGV','agv','Vị trí, trạng thái và chất lượng từng tag.'],
-    ['layout','Thiết kế Layout','edit','Thiết kế điểm tuyến, trạm sạc, máy sản xuất và nền mặt bằng.']
+    ['layout','Thiết kế Layout','edit','Thiết kế điểm tuyến, trạm sạc, máy sản xuất và nền mặt bằng.'],
+    ['rfids','Danh mục RFID','map','Quản lý UID UINT32 và vị trí trên mặt bằng.'],
+    ['programming','Lập trình tuyến','traffic','Thiết kế thứ tự RFID, Action và đối chiếu bộ nhớ PLC.']
   ]],
   ['Vận hành',[
     ['tasks','Quản lý nhiệm vụ','tasks','Tạo và theo dõi nhiệm vụ vận chuyển mô phỏng.'],
     ['traffic','Điều phối giao thông','traffic','Theo dõi các điểm được giữ cho xe đang chạy.'],
     ['charging','Quản lý trạm sạc','charge','Theo dõi trạm sạc và đưa AGV về sạc trong mô phỏng.'],
     ['faults','Lịch sử cảnh báo','alert','Theo dõi cảnh báo PLC, thời gian kết thúc và xác nhận.'],
-    ['history','Xu hướng lịch sử','dashboard','Xem dữ liệu telemetry đã lấy mẫu theo thời gian.']
+    ['history','Xu hướng lịch sử','dashboard','Xem dữ liệu telemetry đã lấy mẫu theo thời gian.'],
+    ['kpi','Báo cáo KPI','dashboard','Theo dõi kết nối, chất lượng tag và cảnh báo 24 giờ.'],
+    ['maintenance','Bảo trì','settings','Lập lịch và ghi nhận công việc bảo trì theo nhà máy.']
   ]],
   ['Quản trị',[
     ['plc','Kết nối PLC','plc','Cấu hình kết nối Mitsubishi FX5U theo từng AGV.'],
@@ -116,6 +123,18 @@ export function renderPage(id,ctx) {
     installGraph(cad,commands);
     installVersions(cad,commands);
     return {update:cad.update,isDirty:cad.dirty,dispose:cad.dispose};
+  }
+  if(id==='rfids') {
+    content.innerHTML=heading+slot('program-page');
+    return mountRfidPage($('program-page'),ctx);
+  }
+  if(id==='programming') {
+    content.innerHTML=heading+slot('program-page');
+    return mountRoutePage($('program-page'),ctx);
+  }
+  if(id==='kpi'||id==='maintenance') {
+    content.innerHTML=heading+slot('program-page');
+    return mountActivity($('program-page'),ctx,id);
   }
   if (id==='plc'||id==='tags') {
     content.innerHTML=heading+slot('plc-page');
@@ -320,7 +339,7 @@ export function renderPage(id,ctx) {
           select('Chế độ','mode',option('simulation','Mô phỏng')+option('read-only','PLC chỉ đọc')) +
           field('Tốc độ mô phỏng (đơn vị bản đồ/giây)','speed','type="number" min="20" max="250" required') + submit('Lưu cài đặt')) +
         note('Chế độ mô phỏng xử lý hàng đợi và hiển thị chuyển động. Chế độ PLC chỉ đọc lấy dữ liệu pin, RFID và trạng thái xe.') + '</div>')) +
-        panel('Dịch vụ','layers',body('<div class="inline-checks"><span>AGV FMS V0.4</span><span>PostgreSQL</span><span>WebSocket</span></div>'));
+        panel('Dịch vụ','layers',body('<div class="inline-checks"><span>AGV FMS V0.4.1</span><span>PostgreSQL</span><span>WebSocket</span></div>'));
       onEnter = () => {
         const target = $('settings-form');
         target.elements.name.value = ctx.factories().find(item => item.code === ctx.factory)?.name ?? ctx.factory;

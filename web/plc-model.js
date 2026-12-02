@@ -3,6 +3,8 @@ export const signals={
   charging:['Đang sạc',200],cargo:['Có hàng',200],errorCode:['Mã lỗi PLC',200],emergencyStop:['Dừng khẩn',200],
   obstacle:['Phát hiện vật cản',200],overload:['Quá tải động cơ',200],rs485Error:['Lỗi RS485',200],
   heading:['Hướng xe',200],routeCode:['Mã tuyến xác nhận',200],heartbeat:['Nhịp PLC',200],
+  routeSelector:['D20 · Route được chọn',200],activeGroup:['Nhóm tuyến đang thực hiện',200],
+  activeRoute:['Số tuyến đang thực hiện',200],activeStep:['Bước PLC xác nhận',200],activeAction:['Action PLC báo',200],
   leftMotor:['Tốc độ động cơ trái',500],rightMotor:['Tốc độ động cơ phải',500],lineSensor:['Cảm biến dò line',500],
   pidError:['Sai số PID',500],pidOutput:['Đầu ra PID',500],
   voltage:['Điện áp pin',1000],current:['Dòng điện pin',1000],soc:['Mức pin SOC',2000],custom:['Thông số khác',5000]

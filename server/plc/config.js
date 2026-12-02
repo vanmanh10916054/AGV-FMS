@@ -77,6 +77,7 @@ export function tagInput(input,id) {
   const signal=input.signal??'custom';
   requireInput(typeof signal==='string'&&Object.hasOwn(signals,signal),'Tín hiệu telemetry không hợp lệ.');
   const device=tagAddress(input.address,input.type);
+  if(signal==='routeSelector') requireInput(device.text==='D20'&&input.type==='UINT16','Tín hiệu chọn tuyến Route dùng D20 UINT16.');
   const interval=input.interval??signals[signal][1],scale=input.scale??1,offset=input.offset??0;
   const wordOrder=input.wordOrder??'low-high',enabled=input.enabled??true;
   const unit=input.unit??'',description=input.description??'',low=input.low??null,high=input.high??null;

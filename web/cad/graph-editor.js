@@ -1,4 +1,5 @@
 import {escape as e,option} from '../ui.js';
+import {parseUID} from '../programming/model.js';
 import {motionPosition,pointOnSegment,segmentLength} from '../geometry.js';
 import {hitDistance} from './edit.js';
 import {appendRoutes,diagnoseGraph,edgeId,findPath,navigationGraph,navTypes} from './navigation.js';
@@ -177,7 +178,7 @@ export function installGraph(editor,commands) {
         num('Y','y',round(coords.y),'required')+'</div>'+
         formField('Tên điểm','label',target.label,'text','maxlength="100"')+
         '<label>Loại điểm<select name="type">'+Object.entries(navTypes).map(([key,label])=>option(key,label)).join('')+'</select></label>'+
-        '<div class="row">'+num('RFID (0–65535)','rfid',target.rfid,'min="0" max="65535"')+
+        '<div class="row">'+formField('RFID UINT32','rfid',target.rfid,'text','maxlength="10"')+
         num('Hướng xe (°)','heading',target.heading,'min="-360" max="360"')+'</div>';
       if(target.type==='call') form+=formField('Mã nút nhấn','buttonCode',target.buttonCode,'text','maxlength="64"')+
         '<label>Điểm gọi<select name="callPoint"><option value="">Chọn điểm AGV</option>'+layout().nodes.filter(node=>node.id!==target.id)
@@ -234,8 +235,8 @@ export function installGraph(editor,commands) {
     if(focus.type==='node') {
       if(!unlocked(navLayer(target))) return;
       const p=point(Number(fields.x),Number(fields.y));
-      const type=fields.type,rfid=toNumber(fields.rfid),heading=toNumber(fields.heading);
-      if(!finitePoint(p)||!Object.hasOwn(navTypes,type)||rfid!==undefined&&(!Number.isInteger(rfid)||rfid<0||rfid>65535)||
+      const type=fields.type,rfid=fields.rfid?.trim()?parseUID(fields.rfid):undefined,heading=toNumber(fields.heading);
+      if(!finitePoint(p)||!Object.hasOwn(navTypes,type)||rfid!==undefined&&!Number.isFinite(rfid)||
         heading!==undefined&&(!Number.isFinite(heading)||Math.abs(heading)>360)) return note('Kiểm tra tọa độ, RFID và góc hướng.');
       if(rfid!==undefined&&layout().nodes.some(node=>node.id!==target.id&&node.rfid===rfid)) return note('Mã RFID đã có tại nhà máy.');
       const destination=type===target.type?navLayer(target):layerFor[type];

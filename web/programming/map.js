@@ -5,7 +5,7 @@ import {formatUID} from './model.js';
 
 export function mountProgrammingMap(host,initial,options={}) {
   let model=makeDrawing(initial);
-  let hidden=new Set(),layout=model,cards=[],steps=[],paths=[],selected,draft,gesture;
+  let hidden=new Set(),layout=model,cards=[],steps=[],paths=[],selected,draft,gesture,position,animation;
   const settings={grid:true,snap:false,graph:true,names:false,numbers:true,uids:false,hex:false};
   host.innerHTML='<div class="program-map-toolbar">'+
     '<button type="button" data-zoom="fit">Vừa khung</button><button type="button" data-zoom="in">+</button><button type="button" data-zoom="out">−</button>'+
@@ -35,7 +35,7 @@ export function mountProgrammingMap(host,initial,options={}) {
       if(!stepsByCard.has(step.rfidId)) stepsByCard.set(step.rfidId,[]);
       stepsByCard.get(step.rfidId).push((index+1)+'/'+step.action);
     }
-    return {...settings,programPaths:paths,programMarkers:cards.filter(cardVisible).map(card=>{
+    return {...settings,route:position?{target:position}:undefined,programPaths:paths,programMarkers:cards.filter(cardVisible).map(card=>{
       const value=effective(card),numbers=stepsByCard.get(card.id);
       return {...invertY(value),active:card.active,selected:card.id===selected,highlight:Boolean(numbers),
         label:[numbers?.join(', '),settings.numbers?'#'+card.cardNumber:'',settings.names?card.name:'',
@@ -96,11 +96,34 @@ export function mountProgrammingMap(host,initial,options={}) {
   });
   hidden=new Set(model.cad.layers.filter(layer=>!layer.visible).map(layer=>layer.id));
   redrawLayers();
+  function simulate(lines) {
+    cancelAnimationFrame(animation);
+    if(!lines.length) {position=undefined;canvas.paintOverlay();return;}
+    const spans=[];
+    let total=0;
+    for(const line of lines) for(let i=1;i<line.length;i++) {
+      const length=distance(line[i-1],line[i]);
+      if(!length) continue;
+      spans.push({a:line[i-1],b:line[i],offset:total,length});
+      total+=length;
+    }
+    if(!spans.length) return;
+    const duration=Math.min(10000,Math.max(1000,total*10)),start=performance.now();
+    function frame(now) {
+      const amount=Math.min(1,(now-start)/duration)*total;
+      const span=spans.find(item=>amount<=item.offset+item.length)??spans.at(-1);
+      const ratio=(amount-span.offset)/span.length;
+      position=point(span.a.x+(span.b.x-span.a.x)*ratio,span.a.y+(span.b.y-span.a.y)*ratio);
+      canvas.paintOverlay();
+      if(amount<total) animation=requestAnimationFrame(frame);
+    }
+    animation=requestAnimationFrame(frame);
+  }
   return {updateModel, cards(value){cards=value;canvas.paintOverlay();},
-    route(value,newPaths){steps=value;paths=newPaths;canvas.paintOverlay();},
+    route(value,newPaths){cancelAnimationFrame(animation);position=undefined;steps=value;paths=newPaths;canvas.paintOverlay();},
     select(id){selected=id;if(draft?.id!==id) draft=undefined;canvas.paintOverlay();},
     preview(value){draft=value;canvas.paintOverlay();},
     center(card){canvas.center(invertY(card));},
-    dispose(){canvas.dispose();}
+    simulate,dispose(){cancelAnimationFrame(animation);canvas.dispose();}
   };
 }

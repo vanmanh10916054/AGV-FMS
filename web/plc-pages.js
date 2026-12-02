@@ -1,5 +1,6 @@
 import {escape as e,option,panel,table,badge,shortDate,link,vehicleStatus,battery,empty} from './ui.js';
 import {connectionDefaults,dataTypes,signals} from './plc-model.js';
+import {actions,groups,formatUID} from './programming/model.js';
 
 const body=content=>'<div class="panel-body">'+content+'</div>';
 const note=text=>'<p class="notice">'+e(text)+'</p>';
@@ -163,7 +164,11 @@ export function mountPlcSettings(route,host,ctx) {
     }
     async function loadTemplates() {templates=await ctx.api('/plc/templates');drawTemplates();}
     selection.onchange=()=>{reset();void run(loadTags);};
-    editor.elements.signal.onchange=()=>{editor.elements.interval.placeholder=signals[editor.elements.signal.value][1];};
+    editor.elements.signal.onchange=()=>{
+      const selected=editor.elements.signal.value;
+      editor.elements.interval.placeholder=signals[selected][1];
+      if(['rfid','targetRfid'].includes(selected)) editor.elements.type.value='UINT32';
+    };
     q('#tag-new').onclick=reset;
     q('#plc-tags').onclick=event=>{
       const edit=event.target.closest('[data-tag-edit]')?.dataset.tagEdit;
@@ -243,10 +248,20 @@ export function mountAgvDetail(host,ctx) {
       ['Nguồn',vehicle.source==='plc'?'PLC chỉ đọc':'Mô phỏng'],
       ['Vị trí',e(positionLabel(vehicle))],
       ['RFID cuối xác nhận',emptyDash(vehicle.lastPosition?.rfid)],
+      ['UID RFID hiện tại',vehicle.currentRfid===undefined?'—':e(vehicle.currentRfid+' · '+formatUID(vehicle.currentRfid,true))],
       ['Thời điểm xác nhận',e(shortDate(vehicle.lastPosition?.confirmedAt))],
       ['Đích',e(vehicle.targetNode??(vehicle.targetRfid!==undefined?'RFID '+vehicle.targetRfid:'—'))],
       ['Hướng',Number.isFinite(vehicle.heading)?number(vehicle.heading)+'°':'—'],
       ['Tuyến đã xác nhận',vehicle.confirmedRoute?e(vehicle.confirmedRoute.code+' · '+vehicle.confirmedRoute.from+' → '+vehicle.confirmedRoute.to):'—'],
+      ['Route chọn qua D20',emptyDash(vehicle.selectedRoute)],
+      ['Nhóm / Tuyến đang chạy',vehicle.activeRoute?e((groups[vehicle.activeRoute.group]?.label??vehicle.activeRoute.group)+' · '+vehicle.activeRoute.name):'—'],
+      ['Bước hiện tại',vehicle.activeRoute?.step?e(vehicle.activeRoute.step+'/'+vehicle.activeRoute.count+
+        (vehicle.activeRoute.basis==='plc'?' · PLC xác nhận':' · Ước tính theo RFID')):'—'],
+      ['Action hiện tại',vehicle.activeRoute?.activeAction?e(vehicle.activeRoute.activeAction+' · '+actions[vehicle.activeRoute.activeAction].name):'—'],
+      ['Action đã lập trình',vehicle.activeRoute?.plannedAction?e(vehicle.activeRoute.plannedAction+' · '+actions[vehicle.activeRoute.plannedAction].name):'—'],
+      ['RFID tiếp theo',emptyDash(vehicle.activeRoute?.nextRfid)],
+      ['Đích đã lập trình',emptyDash(vehicle.activeRoute?.destination)],
+      ['Vị trí trong tuyến',vehicle.activeRoute?.positionPercent==null?'—':e(vehicle.activeRoute.positionPercent+'%')],
       ['Pin',battery(vehicle.battery)],
       ['Phản hồi PLC gần nhất',e(shortDate(vehicle.lastUpdate))]
     ];

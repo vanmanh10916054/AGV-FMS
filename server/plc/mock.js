@@ -77,6 +77,7 @@ export async function mockPlc(options={}) {
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url) {
   const mock=await mockPlc({port:Number(process.env.MOCK_PLC_PORT??15000)});
   mock.setWord('D',9000,78);mock.setWord('D',9001,2);mock.setWord('D',9002,0);
+  mock.setWord('D',9010,2);mock.setWord('D',9011,0);
   mock.setWord('D',9003,0);mock.setBit('M',10,0);
   let heartbeat=0;
   const timer=setInterval(()=>mock.setWord('D',9004,++heartbeat),350);

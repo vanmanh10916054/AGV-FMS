@@ -494,7 +494,7 @@ export function mountMap(container, initial, options = {}) {
       const edges = vehicles.flatMap(vehicle => (vehicle.motion?.segments ?? []).map(segment =>
         segment.id??edgeKey(segment.a.id,segment.b.id,segment.control)));
       const targets=vehicles.flatMap(vehicle=>vehicle.targetNode?[vehicle.targetNode]:[]);
-      const confirmed=vehicles.flatMap(vehicle=>vehicle.confirmedRoute?[vehicle.confirmedRoute.id]:[]);
+      const confirmed=vehicles.flatMap(vehicle=>[...(vehicle.confirmedRoute?[vehicle.confirmedRoute.id]:[]),...(vehicle.activeRoute?.edgeIds??[])]);
       const signature=set=>[...new Set(set)].sort().join('\n');
       if (signature(points)===signature(reserved)&&signature(edges)===signature(activeEdges)&&
         signature(targets)===signature(destinations)&&signature(confirmed)===signature(confirmedEdges)) return;

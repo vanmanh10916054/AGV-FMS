@@ -48,23 +48,20 @@ export async function writeRfid(db,factory,input,id) {
 export async function syncPublishedRfids(client,factory,layout) {
   const records=await allRfids(client,factory);
   const occupied=new Set(records.map(item=>item.cardNumber));
-  const byNode=new Map(records.filter(item=>item.nodeId).map(item=>[item.nodeId,item]));
   const byUid=new Map(records.map(item=>[item.uid,item]));
   const published=layout.nodes.filter(node=>validUID(node.rfid));
-  const ids=new Set(published.map(node=>node.id));
-  for(const row of records) if(row.nodeId&&!ids.has(row.nodeId)) {
+  const assigned=new Map(published.map(node=>[node.id,node.rfid]));
+  for(const row of records) if(row.nodeId&&assigned.get(row.nodeId)!==row.uid) {
     await client.query('UPDATE rfid_nodes SET node_id=NULL,updated_at=now() WHERE factory_id=$1 AND id=$2',[factory,row.id]);
     row.nodeId=null;
   }
   let next=1;
   for(const node of published) {
     const uid=node.rfid;
-    const assigned=byNode.get(node.id);
-    const physical=byUid.get(uid);
-    if(physical&&((assigned&&assigned!==physical)||(physical.nodeId&&physical.nodeId!==node.id))) {
+    const current=byUid.get(uid);
+    if(current?.nodeId&&current.nodeId!==node.id) {
       throw new HttpError(409,'UID '+uid+' đã thuộc một thẻ RFID khác tại nhà máy.');
     }
-    const current=assigned??physical;
     if(!current) {
       while(occupied.has(next)) next++;
       occupied.add(next);
