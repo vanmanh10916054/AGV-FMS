@@ -1,5 +1,5 @@
 import {SpatialIndex,at,bounds,curveParts,dimensionGeometry,distance,drawingBounds,extentsCamera,gridStep,
-  invertY,layerFor,point,TAU,toScreen,toWorld,zoomAt} from './model.js';
+  invertY,layerFor,point,TAU,toScreen,toWorld,zoomAt,unitRatio} from './model.js';
 import {pointOnSegment} from '../geometry.js';
 import {paintPdf,referenceBounds} from './reference.js';
 
@@ -31,7 +31,7 @@ export function createCanvas(host,model,update) {
     const rect=overlay.getBoundingClientRect();
     return point(event.clientX-rect.left,event.clientY-rect.top);
   };
-  const grid=()=>gridStep(camera.scale,layout.cad.unit);
+  const grid=()=>update().gridMeters?update().gridMeters*unitRatio('m',layout.cad.unit):gridStep(camera.scale,layout.cad.unit);
   function stroke(ctx,points,color,lineWidth=1.5) {
     if (!points.length) return;
     ctx.beginPath();
@@ -46,7 +46,7 @@ export function createCanvas(host,model,update) {
   }
   function drawGrid(ctx,settings) {
     if (!settings.grid) return;
-    const step=grid(),box=worldBox();
+    const snap=grid(),box=worldBox(),step=snap*Math.max(1,Math.ceil(7/(camera.scale*snap)));
     for (let x=Math.ceil(box.minX/step);x*step<=box.maxX;x++) {
       const s=screen(point(x*step,0)).x;
       ctx.fillStyle=x===0?'#385670':x%5===0?'#263c50':'#182939';
@@ -58,7 +58,7 @@ export function createCanvas(host,model,update) {
       ctx.fillRect(0,Math.round(s),width,1);
     }
   }
-  function drawEntity(ctx,entity,color) {
+  function drawEntity(ctx,entity,color,lineWidth=1.5) {
     if (!entity) return;
     if (entity.type==='text') {
       const p=screen(entity.p);
@@ -77,7 +77,7 @@ export function createCanvas(host,model,update) {
       ctx.fillText(Number(distance(a,b).toFixed(3))+' '+layout.cad.unit,m.x+4,m.y-6);
       return;
     }
-    ctx.lineWidth=1.5;
+    ctx.lineWidth=lineWidth;
     ctx.strokeStyle=color;
     ctx.beginPath();
     for (const part of curveParts(entity)) {
@@ -131,15 +131,15 @@ export function createCanvas(host,model,update) {
       for (const [i,edge] of layout.edges.entries()) {
         const a=nodes.get(edge.from),b=nodes.get(edge.to);
         if (!a||!b||excluded?.has('edge:'+i)) continue;
-        const path=settings.route?.links?.includes(i);
+        const path=settings.route?.links?.includes(i),width=path?3:layerMap.get('AGV_LINE')?.width??1.8;
         const color=path?'#ffe082':edge.enabled===false?'#647381':layerMap.get('AGV_LINE')?.color??'#35bea6';
-        if (edge.arc) drawEntity(ctx,{type:'arc',c:invertY(edge.arc.c),r:edge.arc.r,start:-edge.arc.start,sweep:-edge.arc.sweep},color);
+        if (edge.arc) drawEntity(ctx,{type:'arc',c:invertY(edge.arc.c),r:edge.arc.r,start:-edge.arc.start,sweep:-edge.arc.sweep},color,width);
         else if (edge.control) {
           const p=screen(invertY(a)),q=screen(invertY(b)),c=screen(invertY(edge.control));
           ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.quadraticCurveTo(c.x,c.y,q.x,q.y);
-          ctx.strokeStyle=color;ctx.lineWidth=path?3:1.8;ctx.stroke();
-        } else stroke(ctx,[invertY(a),...(edge.via??[]).map(invertY),invertY(b)],color,path?3:1.8);
-        if(edge.oneWay) {
+          ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke();
+        } else stroke(ctx,[invertY(a),...(edge.via??[]).map(invertY),invertY(b)],color,width);
+        if(edge.oneWay&&settings.arrows!==false) {
           const p=screen(invertY(pointOnSegment({...edge,a,b},.78)));
           const q=screen(invertY(pointOnSegment({...edge,a,b},.8)));
           const theta=Math.atan2(q.y-p.y,q.x-p.x);
@@ -172,6 +172,7 @@ export function createCanvas(host,model,update) {
     if (!base||dead) return;
     const s=update();
     base.clearRect(0,0,width,height);
+    if(s.light){base.fillStyle='#e8eef2';base.fillRect(0,0,width,height);}
     if(s.reference) {
       const {meta}=s.reference;
       base.fillStyle=meta.background;base.fillRect(0,0,width,height);
@@ -194,7 +195,7 @@ export function createCanvas(host,model,update) {
           base.filter='brightness('+s.reference.meta.brightness+')';
         }
         if(/dash|hidden|center/i.test(entity.lineType??layer.lineType??'')) base.setLineDash([7,4]);
-        drawEntity(base,entity,entity.color??layer.color);base.restore();
+        drawEntity(base,entity,entity.color??layer.color,layer.width);base.restore();
       }
     }
     drawGraph(base,s,s.excluded);
@@ -239,6 +240,12 @@ export function createCanvas(host,model,update) {
     }
     for(const path of s.illustrationPaths??[]) {
       over.save();over.setLineDash([7,5]);stroke(over,path,'#ffc660',2.5);over.restore();
+      if(s.directions&&path.length>1) {
+        const a=screen(path[0]),b=screen(path[1]),x=(a.x+b.x)/2,y=(a.y+b.y)/2,d=Math.atan2(b.y-a.y,b.x-a.x);
+        over.fillStyle='#ffc660';over.beginPath();over.moveTo(x,y);
+        over.lineTo(x-10*Math.cos(d-.45),y-10*Math.sin(d-.45));
+        over.lineTo(x-10*Math.cos(d+.45),y-10*Math.sin(d+.45));over.closePath();over.fill();
+      }
     }
     for(const path of s.verifiedPaths??[]) stroke(over,path,'#ffc660',3);
     for(const mark of s.programMarkers??[]) {

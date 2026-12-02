@@ -1,5 +1,26 @@
 import {EPS,TAU,add,angle,at,bounds,containsAngle,cross,curveParts,distance,dimensionGeometry,dot,entityBounds,finitePoint,
-  includesBox,boxesOverlap,mul,normalized,point,sub} from './model.js';
+  includesBox,boxesOverlap,mul,normalized,point,sub,unitRatio} from './model.js';
+
+export function designerDistance(text,unit) {
+  const match=/^\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*(mm|m)?\s*$/i.exec(text);
+  return match?Number(match[1])*unitRatio(match[2]?.toLowerCase()??'m',unit):NaN;
+}
+
+export function designerPoint(text,unit,origin,cursor,ortho=false) {
+  const factor=unitRatio('m',unit);
+  if(/[<,]/.test(text)) {
+    const result=coordinates(text,origin&&mul(origin,1/factor),cursor&&mul(cursor,1/factor),ortho);
+    return result&&mul(result,factor);
+  }
+  const value=designerDistance(text,unit);
+  return Number.isFinite(value)?coordinates(String(value),origin,cursor,ortho):null;
+}
+
+export function linearStation(a,b,atDistance) {
+  const length=distance(a,b);
+  return length>EPS&&Number.isFinite(atDistance)&&atDistance>=0&&atDistance<=length?
+    add(a,mul(sub(b,a),atDistance/length)):null;
+}
 
 export function coordinates(value,origin=point(0,0),cursor,ortho=false) {
   const match=/^(@)?\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s*([,<])\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)$/i.exec(value);

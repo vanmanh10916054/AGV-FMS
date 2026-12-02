@@ -1,4 +1,5 @@
 import {readFileSync} from 'node:fs';
+import {setTimeout as delay} from 'node:timers/promises';
 import pg from 'pg';
 import {migrate} from './store.js';
 import {migrateCad} from './cad-store.js';
@@ -10,15 +11,28 @@ import {migrateDrawings} from './drawings.js';
 
 export const legacy=JSON.parse(readFileSync(new URL('./plc.json',import.meta.url),'utf8'));
 export const openDatabase=(connectionString)=>new pg.Pool({connectionString,connectionTimeoutMillis:5000});
-export async function lockDatabase(db) {
+export async function lockDatabase(db,{retryMs=0,signal}={}) {
   const lease=await db.connect();
   try {
-    const {rows:[lock]}=await lease.query('SELECT pg_try_advisory_lock(24628, hashtext(current_schema())) AS acquired');
-    if(!lock.acquired) throw Object.assign(Error('AGV FMS đang sử dụng schema này. Dừng server trước khi chạy migration.'),{code:'AGV_SCHEMA_IN_USE'});
-    return lease;
+    const deadline=Date.now()+retryMs;
+    do {
+      signal?.throwIfAborted();
+      const {rows:[lock]}=await lease.query('SELECT pg_try_advisory_lock(24628, hashtext(current_schema())) AS acquired');
+      if(lock.acquired) return lease;
+      if(Date.now()>=deadline) break;
+      await delay(Math.min(200,deadline-Date.now()),undefined,{signal});
+    } while(Date.now()<=deadline);
+    throw Object.assign(Error('Schema đang do một tiến trình AGV FMS sử dụng. Dừng phiên đó trước khi chạy lại.'),{code:'AGV_SCHEMA_IN_USE'});
   } catch(error) {
     lease.release(true);
     throw error;
+  }
+}
+export async function unlockDatabase(lease) {
+  try {
+    await lease.query('SELECT pg_advisory_unlock(24628, hashtext(current_schema()))');
+  } finally {
+    lease.release(true);
   }
 }
 export async function migrateDatabase(db,password) {

@@ -36,7 +36,8 @@ function validCad(cad,layout,used) {
   const layers=new Set(),names=new Set();
   for(const layer of cad.layers) {
     if(!object(layer)||!identifier(layer.id)||layers.has(layer.id)||!boundedText(layer.name,64)||!layer.name.trim()||
-      names.has(layer.name.trim().toLowerCase())||!hexColor(layer.color)||!flag(layer.visible)||!flag(layer.locked)) return false;
+      names.has(layer.name.trim().toLowerCase())||!hexColor(layer.color)||!flag(layer.visible)||!flag(layer.locked)||
+      !optional(layer.width,value=>finiteRange(value,.5,8))) return false;
     layers.add(layer.id);names.add(layer.name.trim().toLowerCase());
   }
   if(Object.keys(defaultLayers).some(id=>!layers.has(id))||

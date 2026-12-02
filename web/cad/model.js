@@ -23,8 +23,11 @@ export const defaultLayers = {
 };
 
 export function makeDrawing(layout) {
-  return {...layout,cad:{unit:'mm',layers:Object.entries(defaultLayers).map(([id,color]) =>
-    ({id,name:id,color,visible:true,locked:false})),entities:[],rasters:[],...layout.cad}};
+  const layers=layout.cad?.layers??Object.entries(defaultLayers).map(([id,color])=>({id,name:id,color,visible:true,locked:false}));
+  const extras=[['ANNOTATION','Ghi chú','#b5abbf'],['AGV_REALTIME','AGV Realtime','#34cec0']]
+    .filter(([id,name])=>!layers.some(layer=>layer.id===id||layer.name.toLowerCase()===name.toLowerCase()))
+    .slice(0,Math.max(0,256-layers.length)).map(([id,name,color])=>({id,name,color,visible:true,locked:false}));
+  return {...layout,cad:{unit:'mm',entities:[],rasters:[],...layout.cad,layers:[...layers,...extras]}};
 }
 
 export const layerFor = {

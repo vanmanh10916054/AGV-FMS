@@ -46,6 +46,8 @@
 #cad-layers{padding:0 5px 6px;max-height:295px;overflow:auto}
 .cad-layer{display:grid;grid-template-columns:22px minmax(28px,1fr) repeat(4,23px);align-items:center;gap:3px;padding:2px;border-radius:3px}
 .cad-layer.active{background:#1c3542}
+.cad-layer:has([data-layer-action=width]){grid-template-columns:22px minmax(28px,1fr) repeat(5,21px)}
+#cad-grid-step{width:74px;min-height:25px}
 .cad-layer button{padding:1px 0;min-height:23px;overflow:hidden;text-overflow:ellipsis}
 .cad-layer button[data-layer-action=active]{text-align:left;padding-left:4px;background:transparent;border-color:transparent;font:11px Consolas,monospace}
 .cad-properties form,.cad-dock-form{display:grid;gap:6px}

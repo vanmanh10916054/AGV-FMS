@@ -2,7 +2,7 @@ import {spawnSync} from 'node:child_process';
 import {existsSync,mkdirSync,readdirSync} from 'node:fs';
 import {resolve,dirname,join} from 'node:path';
 import {EnvironmentError,environment,root} from './env.js';
-import {databaseFingerprint,lockDatabase,migrateDatabase,openDatabase} from '../server/database.js';
+import {databaseFingerprint,lockDatabase,migrateDatabase,openDatabase,unlockDatabase} from '../server/database.js';
 import {seedFactoryProgramming} from '../server/programming/store.js';
 import {seedRoutes} from '../server/programming/routes-store.js';
 import {transaction} from '../server/store.js';
@@ -65,7 +65,7 @@ async function main() {
           }
         });
       }
-      finally {lease.release(true);}
+      finally {await unlockDatabase(lease);}
       console.log('Đã chạy migration và seed mặc định theo cách có thể chạy lại.');
     } else if(operation==='backup') {
       const path=resolve(filename??join(root,'backups','agv-'+new Date().toISOString().replace(/[:.]/g,'-')+'.dump'));

@@ -22,6 +22,8 @@ export function validateRoute(route,layout,layoutVersion,cards,mapping={},backgr
     else uidMap.set(card.uid,card);
   }
   const network=navigationGraph(layout);
+  const manualGeometry=background?.kind==='pdf'||layout.cad?.entities.some(entity=>
+    entity.layer==='AGV_LINE'&&['line','polyline','arc'].includes(entity.type));
   let previous,previousCard;
   const output=[];
   for(const [index,step] of steps.entries()) {
@@ -34,9 +36,9 @@ export function validateRoute(route,layout,layoutVersion,cards,mapping={},backgr
     else if(!card.active) issue('inactive','RFID đang tạm tắt.',sequence);
     const node=card?.nodeId?network.nodes.get(card.nodeId):undefined;
     if(card&&(!node||node.rfid!==step.uid)) issue('graph',
-      background?.kind==='pdf'?'Chưa kiểm chứng hình học. Đường nối RFID chỉ để minh họa.':'RFID chưa có trên Navigation Graph công bố.',
-      sequence,background?.kind==='pdf'&&!card.nodeId?'warning':'error');
-    if(background?.kind==='pdf'&&card&&previousCard&&(!node||!previous)) illustrations.push([invertY(previousCard),invertY(card)]);
+      manualGeometry?'Chưa kiểm chứng hình học. Đường nối RFID chỉ để minh họa.':'RFID chưa có trên Navigation Graph công bố.',
+      sequence,manualGeometry&&!card.nodeId?'warning':'error');
+    if(manualGeometry&&card&&previousCard&&(!node||!previous)) illustrations.push([invertY(previousCard),invertY(card)]);
     if(node&&previous) {
       const route=findPath(network,previous.id,node.id);
       if(!route) issue('path','Không có đường đi đúng chiều từ '+previous.id+' đến '+node.id+'.',sequence);

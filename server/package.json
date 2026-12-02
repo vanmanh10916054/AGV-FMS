@@ -1,6 +1,6 @@
 {
   "name": "agv-fms-server",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "type": "module",
   "scripts": {
     "start": "node ../scripts/run.js start",

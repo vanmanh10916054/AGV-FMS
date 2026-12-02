@@ -85,7 +85,7 @@ const base = code => '/f/' + encodeURIComponent(code);
 function can(role = 'viewer', code = factory) {
   const grants = Object.hasOwn(user?.access ?? {},code) ? user.access[code] : [];
   return user?.factories.includes(code) && (user.systemAdmin || grants.includes('admin') ||
-    (['plc_config','route_publish'].includes(role)?grants.includes('engineer')&&grants.includes(role):grants.includes(role)||role==='viewer'));
+    (['plc_config','route_publish','plc_write'].includes(role)?grants.includes('engineer')&&grants.includes(role):grants.includes(role)||role==='viewer'));
 }
 
 function fillFactories() {

@@ -185,9 +185,30 @@ export function registerRoutesApi(api,scope,db,plc,mock) {
     const {published,cards,mapping}=await details(db,factory,route);
     const validation=validateRoute(route,published.body,published.revision,cards,mapping,await publishedDrawing(db,factory));
     let readback;
-    if(req.body?.vehicle) readback=await plc.preview(factory,req.body.vehicle);
+    if(req.body?.vehicle) {
+      const vehicle=req.body.vehicle;
+      requireInput(typeof vehicle==='string'&&vehicle.length<=64,'Mã AGV không hợp lệ.');
+      try {
+        readback=await plc.preview(factory,vehicle);
+      } catch(error) {
+        if(error.status!==429) await auditRoute(db,factory,route.id,req.user.username,'PLC_READ_FAILED',{vehicle,status:error.status??500});
+        throw error;
+      }
+      await auditRoute(db,factory,route.id,req.user.username,'PLC_READBACK',{vehicle,at:readback.at,words:96});
+    }
     const rows=generatePlcPreview(validation.steps,mapping,readback?.words);
     res.json({rows,gx:gxPreview(rows),validation,mapping,readbackAt:readback?.at??null});
+  }));
+  api.get('/f/:f/programming/sync-history',scope('engineer',async(req,res,factory)=>{
+    const {rows}=await db.query(`SELECT route_id::text AS "routeId",actor,event,details,created_at AS "createdAt"
+      FROM route_audit_logs WHERE factory_id=$1 AND event=ANY($2) ORDER BY audit_id DESC LIMIT 150`,
+      [factory,['PLC_READBACK','PLC_READ_FAILED','PLC_WRITE_BLOCKED','MOCK_TRANSFER']]);
+    res.json(rows);
+  }));
+  api.post('/f/:f/programming/route/:id/write',scope('plc_write',async(req,res,factory)=>{
+    const route=await actual(db,factory,req.params.id);
+    await auditRoute(db,factory,route.id,req.user.username,'PLC_WRITE_BLOCKED',{reason:'commissioning-required',version:route.publishedVersion});
+    throw new HttpError(423,'Ghi PLC đang khóa. Cần xác nhận vùng staging, tín hiệu cho phép nhận, tuyến đang chạy và handshake.');
   }));
   api.get('/f/:f/programming/audit',scope('engineer',async(req,res,factory)=>{
     const {rows}=await db.query(`SELECT audit_id::text AS id,route_id::text AS "routeId",actor,event,details,created_at AS "createdAt"

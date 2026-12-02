@@ -178,8 +178,7 @@ export function installGraph(editor,commands) {
         num('Y','y',round(coords.y),'required')+'</div>'+
         formField('Tên điểm','label',target.label,'text','maxlength="100"')+
         '<label>Loại điểm<select name="type">'+Object.entries(navTypes).map(([key,label])=>option(key,label)).join('')+'</select></label>'+
-        '<div class="row">'+formField('RFID UINT32','rfid',target.rfid,'text','maxlength="10"')+
-        num('Hướng xe (°)','heading',target.heading,'min="-360" max="360"')+'</div>';
+        '<div class="row">'+formField('RFID UINT32','rfid',target.rfid,'text','maxlength="10"')+'</div>';
       if(target.type==='call') form+=formField('Mã nút nhấn','buttonCode',target.buttonCode,'text','maxlength="64"')+
         '<label>Điểm gọi<select name="callPoint"><option value="">Chọn điểm AGV</option>'+layout().nodes.filter(node=>node.id!==target.id)
           .map(node=>option(node.id,node.label||node.id)).join('')+'</select></label>'+
@@ -202,11 +201,11 @@ export function installGraph(editor,commands) {
     } else {
       const a=layout().nodes.find(node=>node.id===target.from),b=layout().nodes.find(node=>node.id===target.to);
       const length=segmentLength({...target,a,b});
-      side.innerHTML='<form id="cad-nav-properties"><h3>Tuyến AGV</h3><p>'+e(target.from)+' → '+e(target.to)+' · '+round(length)+' '+layout().cad.unit+
+      side.innerHTML='<form id="cad-nav-properties"><h3>Đường line AGV</h3><p>'+e(target.from)+' ↔ '+e(target.to)+' · '+round(length)+' '+layout().cad.unit+
         '</p><fieldset'+(unlocked('AGV_LINE')?'':' disabled')+'>'+num('Tốc độ tối đa (mm/s)','maxSpeed',target.maxSpeed,'min="0.001" max="1000000"')+
         num('Chi phí di chuyển','cost',target.cost,'min="0" max="1000000000"')+
         num('Mã tuyến PLC (tùy chọn)','plcCode',target.plcCode,'min="0" max="4294967295"')+
-        '<div class="row">'+check('Một chiều','oneWay',target.oneWay)+check('Cho phép','enabled',target.enabled!==false)+'</div>'+
+        '<div class="row">'+check('Cho phép','enabled',target.enabled!==false)+'</div>'+
         '<div class="row"><button type="submit">Áp dụng</button>'+button('DELETE','Xóa tuyến')+'</div></fieldset></form>';
     }
     q('#cad-nav-properties').onsubmit=applyProperties;
@@ -235,9 +234,8 @@ export function installGraph(editor,commands) {
     if(focus.type==='node') {
       if(!unlocked(navLayer(target))) return;
       const p=point(Number(fields.x),Number(fields.y));
-      const type=fields.type,rfid=fields.rfid?.trim()?parseUID(fields.rfid):undefined,heading=toNumber(fields.heading);
-      if(!finitePoint(p)||!Object.hasOwn(navTypes,type)||rfid!==undefined&&!Number.isFinite(rfid)||
-        heading!==undefined&&(!Number.isFinite(heading)||Math.abs(heading)>360)) return note('Kiểm tra tọa độ, RFID và góc hướng.');
+      const type=fields.type,rfid=fields.rfid?.trim()?parseUID(fields.rfid):undefined;
+      if(!finitePoint(p)||!Object.hasOwn(navTypes,type)||rfid!==undefined&&!Number.isFinite(rfid)) return note('Kiểm tra tọa độ và RFID.');
       if(rfid!==undefined&&layout().nodes.some(node=>node.id!==target.id&&node.rfid===rfid)) return note('Mã RFID đã có tại nhà máy.');
       const destination=type===target.type?navLayer(target):layerFor[type];
       if(!unlocked(destination)) return note('Layer đích cần hiện và mở khóa.');
@@ -249,7 +247,7 @@ export function installGraph(editor,commands) {
       }
       const next=relocated(target.id,p);
       next.nodes=next.nodes.map(node=>node.id===target.id?{
-        ...node,type,layer:destination,rfid,heading,label:fields.label,notes:fields.notes,
+        ...node,type,layer:destination,rfid,label:fields.label,notes:fields.notes,
         ...(type==='call'?{buttonCode,priority,callPoint:fields.callPoint||undefined,plcAddress:fields.plcAddress??''}:
           {buttonCode:undefined,priority:undefined,callPoint:undefined,plcAddress:undefined})
       }:node);
@@ -267,7 +265,7 @@ export function installGraph(editor,commands) {
       if(plcCode!==undefined&&(!Number.isInteger(plcCode)||plcCode<0||plcCode>4294967295||
         layout().edges.some(edge=>edge!==target&&edge.plcCode===plcCode))) return note('Mã tuyến PLC phải là số nguyên duy nhất.');
       commands.commit({...layout(),edges:layout().edges.map(edge=>edge===target?{...edge,id:focus.id,cost,maxSpeed,plcCode,
-        oneWay:data.has('oneWay'),enabled:data.has('enabled')}:edge)},false);
+        enabled:data.has('enabled')}:edge)},false);
     }
     note('Đã cập nhật thuộc tính.');
   }

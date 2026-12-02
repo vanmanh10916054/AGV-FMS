@@ -33,7 +33,8 @@ export const statuses = {
 export const taskStatus = {
   queued:['Đang chờ','blue'], simulated_assigned:['Đang chạy','green'], simulated_done:['Hoàn tất','teal'], cancelled:['Đã hủy','gray']
 };
-export const roles = {viewer:'Xem', engineer:'Thiết kế', operator:'Vận hành', admin:'Quản trị', plc_config:'Cấu hình thiết bị',route_publish:'Duyệt tuyến'};
+export const roles = {viewer:'Xem', engineer:'Thiết kế', operator:'Vận hành', admin:'Quản trị', plc_config:'Cấu hình thiết bị',
+  route_publish:'Duyệt tuyến',plc_write:'Chuẩn bị ghi PLC'};
 export const pointTypes = {point:'Điểm thường', rfid:'RFID', wait:'Điểm chờ', charger:'Trạm sạc', machine:'Máy sản xuất'};
 export const badge = (label,tone = 'gray') => '<span class="status tone-' + tone + '"><i class="dot"></i>' + escape(label) + '</span>';
 export const vehicleStatus = vehicle => statuses[vehicle.online ? vehicle.status : 'offline'] ?? ['Chưa rõ','gray','offline'];

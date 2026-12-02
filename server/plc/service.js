@@ -1,4 +1,5 @@
 import {SlmpClient} from '../slmp.js';
+import {createConnection} from 'node:net';
 import {endpointPolicy,routing,tagAddress,decodeTag} from './config.js';
 import {HttpError} from '../validate.js';
 import {advance,buildBatches,prepareTags} from './polling.js';
@@ -153,14 +154,26 @@ export function createPlcService(db,options={}) {
     }
   }
 
-  async function test(factory,id,config,tags) {
+  async function test(factory,id,config,tags,tcpOnly=false) {
     if(!readEnabled) throw new HttpError(409,'Máy chủ đang đặt PLC_MODE=simulation. Bật read-only sau khi xác nhận endpoint.');
     const tag=tags.find(tag=>tag.enabled&&tag.signal==='routeSelector')??tags.find(tag=>tag.enabled);
-    if(!tag) throw new HttpError(409,'Cần ít nhất một tag đang bật để kiểm tra đọc SLMP.');
+    if(!tcpOnly&&!tag) throw new HttpError(409,'Cần ít nhất một tag đang bật để kiểm tra đọc SLMP.');
     if(!allows(config.host,config.port)) throw new HttpError(403,'IP và cổng PLC chưa được máy chủ cho phép.');
     const key=keyFor(factory,id);
     if(!running||probes.size>=2||probes.has(key)||active+probes.size>=maxRequests||!freeSocket()) {
       throw new HttpError(429,'Đang có yêu cầu kiểm tra hoặc polling; thử lại sau.');
+    }
+    if(tcpOnly) {
+      const started=performance.now(),socket=createConnection({host:config.host,port:config.port});
+      probes.set(key,{close:()=>socket.destroy()});
+      try {
+        return await new Promise(resolve=>{
+          socket.setTimeout(config.connectTimeout,()=>{resolve({ok:false,lastError:'CONNECT_TIMEOUT'});socket.destroy();});
+          socket.on('error',()=>resolve({ok:false,lastError:'TRANSPORT'}));
+          socket.once('close',()=>resolve({ok:false,lastError:'DISCONNECTED'}));
+          socket.once('connect',()=>resolve({ok:true,responseMs:Math.round((performance.now()-started)*10)/10}));
+        });
+      } finally {socket.destroy();probes.delete(key);}
     }
     const client=new SlmpClient({...config,routing:routing(config)});
     probes.set(key,client);

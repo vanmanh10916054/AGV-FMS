@@ -9,13 +9,13 @@ export function mountCad(host,ctx) {
   const editable=ctx.can('engineer');
   let layout=makeDrawing(ctx.state.layout);
   let revision=ctx.state.revision;
-  let current='WALL';
+  let current='AGV_LINE';
   let dirty=false,dead=false,full=false,pointer,cursor,screenCursor;
   const settings={grid:true,snap:false,ortho:false,osnap:true,graph:true};
   const callbacks={};
   host.innerHTML='<section class="cad-workbench" aria-label="Trình thiết kế CAD">'+
     '<header class="cad-top"><div class="cad-title"><span class="cad-emblem">'+icon('edit')+'</span><div><h1>Thiết kế Layout</h1><span>'+e(ctx.factory)+' / Bản vẽ nhà máy</span></div></div>'+
-    '<div class="cad-menu">'+button('FIT','Vừa khung')+button('FULL','Toàn màn hình')+button('LEFT','Thanh công cụ')+button('RIGHT','Bảng thuộc tính')+'</div></header>'+
+    '<div class="cad-menu">'+button('FIT','Vừa khung')+button('CANVAS','Nền sáng/tối')+button('FULL','Toàn màn hình')+button('LEFT','Thanh công cụ')+button('RIGHT','Bảng thuộc tính')+'</div></header>'+
     '<div class="cad-ribbon" aria-label="Ribbon"><div class="cad-toolgroup" data-ribbon="draw"></div><div class="cad-toolgroup" data-ribbon="edit"></div><div class="cad-toolgroup" data-ribbon="files"></div></div>'+
     '<div class="cad-workspace"><aside class="cad-tools" aria-label="Công cụ CAD">'+button('FIT','⌖','Vừa khung')+'</aside>'+
     '<div class="cad-stage"><canvas class="cad-scene" aria-hidden="true"></canvas><canvas class="cad-input" aria-label="Canvas bản vẽ CAD" tabindex="0"></canvas>'+
@@ -27,10 +27,13 @@ export function mountCad(host,ctx) {
     '<form id="cad-command-form"><label for="cad-command-input">Lệnh</label><input id="cad-command-input" autocomplete="off" placeholder="Nhập tên lệnh hoặc tọa độ"></form></div>'+
     '<div class="cad-status"><span id="cad-coordinates" class="mono">X 0 · Y 0</span><span id="cad-scale" class="mono"></span>'+
     Object.entries(modes).map(([key,label])=>'<button type="button" data-mode="'+key+'">'+label+'</button>').join('')+
-    '<button type="button" data-cmd="UNIT" title="Đổi đơn vị hiển thị" id="cad-unit"></button><span id="cad-save-status"></span></div></div></section>';
+    '<button type="button" data-cmd="UNIT" title="Đổi đơn vị hiển thị" id="cad-unit"></button>'+
+    '<label>Bước lưới (m) <input id="cad-grid-step" type="number" min="0.0001" max="100000" step="any" list="cad-grid-steps" placeholder="Tự động"></label>'+
+    '<datalist id="cad-grid-steps"><option value="0.1"><option value="0.25"><option value="0.5"><option value="1"><option value="5"></datalist>'+
+    '<span id="cad-save-status"></span></div></div></section>';
   const q=selector=>host.querySelector(selector);
   const workbench=q('.cad-workbench');
-  const canvas=createCanvas(q('.cad-stage'),()=>layout,()=>({...settings,...callbacks.scene?.(),cursor:screenCursor}));
+  const canvas=createCanvas(q('.cad-stage'),()=>layout,()=>({...settings,arrows:false,...callbacks.scene?.(),cursor:screenCursor}));
   const input=canvas.overlay;
   const layer=id=>layout.cad.layers.find(layer=>layer.id===id);
   const note=text=>{if(!dead) q('#cad-command-output').textContent=text;};
@@ -65,7 +68,8 @@ export function mountCad(host,ctx) {
       '<button type="button" data-layer-action="active" title="Đặt layer hiện hành">'+e(item.name)+'</button>'+
       '<button type="button" data-layer-action="visible" title="'+(item.visible?'Ẩn layer':'Hiện layer')+'" aria-pressed="'+item.visible+'">'+(item.visible?'◉':'○')+'</button>'+
       '<button type="button" data-layer-action="lock" title="'+(item.locked?'Mở khóa layer':'Khóa layer')+'"'+(editable?'':' disabled')+'>'+(item.locked?'▣':'□')+'</button>'+
-      (editable?'<button type="button" data-layer-action="rename" title="Đổi tên layer">✎</button><button type="button" data-layer-action="delete" title="Xóa layer">×</button>':'')+'</div>').join('');
+      (editable?'<button type="button" data-layer-action="rename" title="Đổi tên layer">✎</button><button type="button" data-layer-action="delete" title="Xóa layer">×</button>'+
+        '<button type="button" data-layer-action="width" title="Độ dày nét">▰</button>':'')+'</div>').join('');
   }
   function modifyLayer(id,patch) {
     if(!editable||!layer(id)) return;
@@ -95,6 +99,7 @@ export function mountCad(host,ctx) {
 
   function handle(name) {
     if(name==='FIT') canvas.fit();
+    else if(name==='CANVAS') {settings.light=!settings.light;canvas.draw();}
     else if(name==='PLUS') canvas.zoom(null,1.25);
     else if(name==='MINUS') canvas.zoom(null,.8);
     else if(name==='FULL') {
@@ -121,7 +126,13 @@ export function mountCad(host,ctx) {
       canvas.setLayout();showLayers();
     } else if(action==='visible') modifyLayer(id,{visible:!item.visible});
     else if(action==='lock') modifyLayer(id,{locked:!item.locked});
-    else if(action==='rename'&&editable) {
+    else if(action==='width'&&editable&&!item.locked) {
+      const value=prompt('Độ dày nét (px, 0.5–8)',String(item.width??1.5));
+      if(value===null) return;
+      const width=Number(value);
+      if(width<.5||width>8||!Number.isFinite(width)) return note('Độ dày nét hợp lệ từ 0.5 đến 8 px.');
+      modifyLayer(id,{width});
+    } else if(action==='rename'&&editable) {
       const name=nameLayer('Đổi tên layer',item.name);
       if(name) modifyLayer(id,{name});
     } else if(action==='delete'&&editable) {
@@ -132,6 +143,10 @@ export function mountCad(host,ctx) {
     }
   });
   q('#cad-active-layer').onchange=event=>chooseLayer(event.target.value);
+  q('#cad-grid-step').onchange=event=>{
+    if(!event.target.reportValidity()) return;
+    settings.gridMeters=Number(event.target.value)||undefined;canvas.draw();
+  };
   q('#cad-layers').onchange=event=>{
     if(event.target.dataset.layerField==='color'&&hexColor(event.target.value)) modifyLayer(event.target.closest('[data-layer]').dataset.layer,{color:event.target.value});
   };

@@ -4,7 +4,7 @@ import {WebSocket, WebSocketServer} from 'ws';
 import {authentication, createApi} from './api.js';
 import {createRuntime} from './runtime.js';
 import {can} from './store.js';
-import {lockDatabase,migrateDatabase,openDatabase} from './database.js';
+import {lockDatabase,migrateDatabase,openDatabase,unlockDatabase} from './database.js';
 import {registerDevelopment} from './development.js';
 import {createMockRouteTransfer} from './programming/mock-transfer.js';
 import {createPlcService} from './plc/service.js';
@@ -19,17 +19,28 @@ try {
   process.exit(1);
 }
 const {DATABASE_URL, JWT_SECRET, ADMIN_PASSWORD, HOST, PORT} = config;
+const stopping=new AbortController();
+let stopServer;
+function requestShutdown() {
+  stopping.abort();
+  void stopServer?.();
+}
+process.on('SIGINT',requestShutdown);
+process.on('SIGTERM',requestShutdown);
+process.on('message',message=>{if(message?.type==='agv:shutdown') requestShutdown();});
+if(process.connected) process.on('disconnect',requestShutdown);
 
 const db = openDatabase(DATABASE_URL);
 const safeCode=error=>typeof error?.code==='string'&&/^[A-Z0-9_]{1,32}$/.test(error.code)?error.code:'INTERNAL';
 let lease;
 try {
-  lease=await lockDatabase(db);
+  lease=await lockDatabase(db,{retryMs:3200,signal:stopping.signal});
   await migrateDatabase(db,ADMIN_PASSWORD);
 } catch (error) {
   lease?.release(true);
   await db.end();
-  if(error.code==='AGV_SCHEMA_IN_USE') throw error;
+  if(stopping.signal.aborted) process.exit(0);
+  if(error.code==='AGV_SCHEMA_IN_USE') {console.error(error.code+' · '+error.message);process.exit(1);}
   throw Error('Không thể khởi tạo PostgreSQL AGV FMS ('+safeCode(error)+').');
 }
 
@@ -76,7 +87,8 @@ app.use((error, req, res, next) => {
 });
 
 const server = app.listen(PORT, HOST, () => {
-  if (config.LOG_LEVEL === 'info') console.log('AGV FMS V0.4.2 listening on port ' + server.address().port);
+  if(stopping.signal.aborted) return;
+  if (config.LOG_LEVEL === 'info') console.log('AGV FMS V0.4.3 listening on port ' + server.address().port);
   plc.start();
   runtime.start();
 });
@@ -125,25 +137,33 @@ ws.on('connection', socket => {
 });
 
 let closing = false;
-async function shutdown() {
+stopServer=async function shutdown() {
   if (closing) return;
   closing = true;
   stopDevelopment();
+  const stoppedHttp=new Promise(resolve=>server.close(resolve));
+  server.closeAllConnections();
   for (const socket of ws.clients) socket.terminate();
-  ws.close();
-  await Promise.all([new Promise(resolve => server.close(resolve)), runtime.stop(),plc.stop()]);
-  lease.release(true);
-  await db.end();
-}
+  const stoppedWs=new Promise(resolve=>ws.close(resolve));
+  try {
+    await Promise.allSettled([stoppedHttp,stoppedWs,runtime.stop(),plc.stop()]);
+    await unlockDatabase(lease);
+  } catch(error) {
+    console.error('Giải phóng PostgreSQL:',safeCode(error));
+    process.exitCode=1;
+  } finally {
+    await db.end();
+    if(process.connected) process.disconnect();
+  }
+};
 lease.on('error', error => {
   console.error('Database lease:', safeCode(error));
   process.exitCode = 1;
-  void shutdown();
+  requestShutdown();
 });
 server.on('error', error => {
   console.error(error.code==='EADDRINUSE'?'Cổng web '+PORT+' đang được sử dụng.':'Web server: '+safeCode(error));
   process.exitCode = 1;
-  void shutdown();
+  requestShutdown();
 });
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+if(stopping.signal.aborted) void stopServer();

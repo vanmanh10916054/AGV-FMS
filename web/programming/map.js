@@ -14,7 +14,7 @@ export function mountProgrammingMap(host,initial,options={}) {
     '<button type="button" data-zoom="fit">Vừa khung</button><button type="button" data-zoom="in">+</button><button type="button" data-zoom="out">−</button>'+
     Object.entries({grid:'Lưới',snap:'Bắt lưới',names:'Tên',numbers:'Số thẻ',uids:'UID',hex:'HEX'}).map(([key,label])=>
       '<label><input type="checkbox" data-map-flag="'+key+'"'+(settings[key]?' checked':'')+'>'+label+'</label>').join('')+
-    '<label>DXF Osnap<select data-map-osnap><option value="">Tắt</option>'+
+    '<label>Object Snap<select data-map-osnap><option value="">Tắt</option>'+
     Object.entries(snapModes).filter(([id])=>id!=='center').map(([id,label])=>'<option value="'+id+'">'+label+'</option>').join('')+
     '</select></label><details><summary>Layer</summary><div class="program-layers"></div></details></div>'+
     '<div class="cad-stage program-stage"><canvas class="cad-scene" aria-hidden="true"></canvas>'+
@@ -42,7 +42,10 @@ export function mountProgrammingMap(host,initial,options={}) {
       if(!stepsByCard.has(step.rfidId)) stepsByCard.set(step.rfidId,[]);
       stepsByCard.get(step.rfidId).push((index+1)+'/'+step.action);
     }
-    return {...settings,reference,vehicles:realtime,illustrationPaths:illustrations,verifiedPaths,route:position?{target:position}:undefined,
+    return {...settings,arrows:false,reference,
+      vehicles:layout.cad.layers.find(layer=>layer.id==='AGV_REALTIME')?.visible===false?[]:realtime,
+      illustrationPaths:illustrations,verifiedPaths,directions:options.directions,
+      route:position?{target:position}:undefined,
       programPaths:paths,programMarkers:cards.filter(cardVisible).map(card=>{
       const value=effective(card),numbers=stepsByCard.get(card.id);
       return {...invertY(value),active:card.active,selected:card.id===selected,highlight:Boolean(numbers)||highlights.has(card.uid),
@@ -53,9 +56,12 @@ export function mountProgrammingMap(host,initial,options={}) {
   const canvas=createCanvas(host.querySelector('.program-stage'),()=>layout,overlays);
   const target=canvas.overlay;
   function snap(p) {
-    if(reference?.kind==='dxf'&&settings.osnap) {
+    if(settings.osnap) {
       const tolerance=12/canvas.scale();
-      const found=objectSnap(p,nearestReference(canvas,p,tolerance,reference.meta.agvLayer).slice(0,64),tolerance,{[settings.osnap]:true});
+      const features=reference?.kind==='dxf'?nearestReference(canvas,p,tolerance,reference.meta.agvLayer):
+        canvas.search({minX:p.x-tolerance,minY:p.y-tolerance,maxX:p.x+tolerance,maxY:p.y+tolerance})
+          .filter(entity=>entity.layer==='AGV_LINE'&&canvas.visible(entity));
+      const found=objectSnap(p,features.slice(0,64),tolerance,{[settings.osnap]:true});
       if(found) return invertY(found);
     }
     const q=invertY(p),step=canvas.grid();
@@ -165,7 +171,7 @@ export function mountProgrammingMap(host,initial,options={}) {
     },
     select(id){selected=id;if(draft?.id!==id) draft=undefined;canvas.paintOverlay();},
     preview(value){draft=value;canvas.paintOverlay();},
-    center(card){canvas.center(invertY(card));},
+    center(card){canvas.center(invertY(card));},scale:canvas.scale,
     simulate,dispose(){reference?.render?.task.cancel();cancelAnimationFrame(animation);canvas.dispose();}
   };
 }

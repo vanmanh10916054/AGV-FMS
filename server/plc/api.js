@@ -67,7 +67,7 @@ export function registerPlcApi(api,scope,db,service) {
     if(!row) missing('Cần lưu cấu hình kết nối trước khi thử.');
     requireEndpoint(service.allows,row.config);
     const tags=await readTags(db,factory,id);
-    res.json(await service.test(factory,id,row.config,tags));
+    res.json(await service.test(factory,id,row.config,tags,req.query.protocol==='tcp'));
   }));
   api.get('/f/:f/plc/tags/:id',manager(async(req,res,factory)=>{
     await checkVehicle(db,factory,req.params.id);

@@ -1,6 +1,6 @@
 import {can,factoryLock,getLayout,transaction} from './store.js';
 import {HttpError,integer,requireInput,validLayout} from './validate.js';
-import {makeDrawing,arcThrough,at} from '../web/cad/model.js';
+import {makeDrawing,arcThrough,at,unitRatio} from '../web/cad/model.js';
 import {syncPublishedRfids} from './programming/rfid-store.js';
 
 const conflict=detail=>{throw new HttpError(409,detail);};
@@ -56,6 +56,13 @@ async function validatePublishedChange(client,factory,body) {
 
 async function recordPublication(client,factory,body,author) {
   await validatePublishedChange(client,factory,body);
+  const previous=await getLayout(client,factory);
+  const units=unitRatio(previous.body.cad?.unit??'mm',body.cad?.unit??'mm');
+  if(units!==1) {
+    const overflow=await client.query('SELECT 1 FROM rfid_nodes WHERE factory_id=$1 AND greatest(abs(x),abs(y))*$2>1e9 LIMIT 1',[factory,units]);
+    if(overflow.rowCount) conflict('Đổi đơn vị làm tọa độ RFID vượt phạm vi.');
+    await client.query('UPDATE rfid_nodes SET x=x*$2,y=y*$2,updated_at=now() WHERE factory_id=$1',[factory,units]);
+  }
   await syncPublishedRfids(client,factory,body);
   const {rows:[published]}=await client.query('UPDATE layouts SET body=$2,revision=revision+1 WHERE factory=$1 RETURNING revision',[factory,body]);
   await client.query("UPDATE layout_versions SET state='archived' WHERE factory=$1 AND state='published'",[factory]);

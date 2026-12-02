@@ -1,6 +1,6 @@
 import {escape as e,option} from '../ui.js';
-import {add,angle,arcThrough,at,bounds,boxAround,distance,entityBounds,finitePoint,includesBox,invertY,mul,newId,point,round,sub} from './model.js';
-import {coordinates,cutLine,filletLines,hitDistance,intersectsBox,nearestLine,objectSnap,offsetEntity,restrictOrtho,snapModes,transform} from './edit.js';
+import {add,angle,arcThrough,at,bounds,boxAround,distance,entityBounds,finitePoint,includesBox,invertY,mul,newId,point,round,sub,unitRatio} from './model.js';
+import {designerDistance,designerPoint,cutLine,filletLines,hitDistance,intersectsBox,nearestLine,objectSnap,offsetEntity,restrictOrtho,snapModes,transform} from './edit.js';
 
 const draw={
   LINE:['Đường thẳng','L'],POLYLINE:['Đa tuyến','PL'],ARC:['Cung tròn','A'],CIRCLE:['Đường tròn','C'],
@@ -11,11 +11,12 @@ const edit={
   OFFSET:['Song song','O'],FILLET:['Bo góc','F'],TRIM:['Cắt','TR'],EXTEND:['Kéo dài','EX'],DELETE:['Xóa','E']
 };
 const aliases=Object.fromEntries(Object.entries({...draw,...edit}).flatMap(([key,[,short]])=>[[key,key],[short,key]]));
-Object.assign(aliases,{PLINE:'POLYLINE',RECTANG:'RECTANGLE',ERASE:'DELETE',U:'UNDO',Z:'FIT',ZE:'FIT',SELECT:'SELECT',ZOOM:'FIT',ZOOMEXTENTS:'FIT'});
+Object.assign(aliases,{DEL:'DELETE',PLINE:'POLYLINE',RECTANG:'RECTANGLE',ERASE:'DELETE',U:'UNDO',Z:'FIT',ZE:'FIT',SELECT:'SELECT',ZOOM:'FIT',ZOOMEXTENTS:'FIT'});
 const transforms=new Set(['MOVE','COPY','ROTATE','MIRROR','SCALE']);
 const modify=new Set(['FILLET','TRIM','EXTEND','OFFSET']);
 const commandHelp={
-  LINE:['Điểm đầu','Điểm cuối'],POLYLINE:['Điểm đầu','Điểm tiếp theo / C để đóng / Enter để kết thúc'],
+  LINE:['Điểm đầu · nhập X,Y theo m','Điểm tiếp theo · nhập mét, dùng phím mũi tên hoặc chuột · ESC kết thúc'],POLYLINE:['Điểm đầu','Điểm tiếp theo / C để đóng / Enter để kết thúc'],
+  MEASURE:['Điểm đầu phép đo','Điểm cuối phép đo'],
   ARC:['Điểm đầu','Điểm đi qua','Điểm cuối'],CIRCLE:['Tâm','Bán kính hoặc điểm trên đường tròn'],
   RECTANGLE:['Góc đầu','Góc đối diện'],DIMENSION:['Điểm đầu','Điểm cuối','Vị trí đường kích thước'],
   MOVE:['Điểm gốc','Điểm đích'],COPY:['Điểm gốc','Điểm đích'],ROTATE:['Tâm xoay','Góc xoay (độ) hoặc điểm hướng'],
@@ -35,6 +36,7 @@ export function installCommands(editor) {
   let modes={endpoint:true,midpoint:true,center:true,intersection:true,nearest:false};
   const commandInput=q('#cad-command-input');
   const extensions=new Map();
+  const meters=value=>round(value*unitRatio(layout().cad.unit,'m'))+' m';
   let previousEntities,entityById=new Map();
   function entities() {return layout().cad.entities;}
   const selected=()=>{
@@ -67,6 +69,7 @@ export function installCommands(editor) {
     callbacks.selection?.(selection);
   }
   function clear(show=true) {
+    pending?.extension?.cancel?.();
     pending=undefined;gesture=undefined;preview=undefined;guide=undefined;
     selectionBox=undefined;osnapPoint=undefined;
     if(show) note('Chọn đối tượng hoặc nhập lệnh. Shift để thêm/bớt lựa chọn.');
@@ -78,7 +81,8 @@ export function installCommands(editor) {
     const {name,points=[],picks=[],value}=pending;
     const prompts=commandHelp[name]??pending.prompts??[];
     const index=modify.has(name)?picks.length+(value!==undefined?1:0):Math.min(points.length,prompts.length-1);
-    note(name+' · '+(prompts[index]??'Chọn điểm hoặc nhập giá trị.'));
+    note(name+' · '+(prompts[index]??'Chọn điểm hoặc nhập giá trị.')+
+      (name==='LINE'&&pending.total!==undefined?' · Tổng '+meters(pending.total):''));
   }
   function selectIds(ids,extend=false) {
     if(!extend) selection.clear();
@@ -105,7 +109,7 @@ export function installCommands(editor) {
     const graph=callbacks.snapNodes?.(p,tolerance)??[];
     const target=settings.osnap?objectSnap(p,canvas.search(boxAround(p,tolerance)).filter(canvas.visible),tolerance,modes,graph):null;
     osnapPoint=target??undefined;
-    if(target) return target;
+    if(target) return settings.ortho&&origin&&['LINE','POLYLINE'].includes(pending?.name)?restrictOrtho(origin,target):target;
     const step=canvas.grid();
     const next=settings.snap?point(round(Math.round(p.x/step)*step),round(Math.round(p.y/step)*step)):p;
     return settings.ortho&&origin?restrictOrtho(origin,next):next;
@@ -137,8 +141,17 @@ export function installCommands(editor) {
     if(!layerItem?.visible||layerItem.locked) return note('Chọn layer đang hiện và mở khóa để vẽ.');
     const added={...entity,id:newId(),layer:destination};
     if(!patchEntities(new Map(),[added])) return;
+    if(pending?.name==='LINE') {
+      const length=distance(...entity.points);
+      pending.points=[entity.points[1]];pending.total=(pending.total??0)+length;
+      preview=guide=undefined;canvas.draw();
+      note('LINE · Đoạn '+meters(length)+' · Tổng '+meters(pending.total)+' · nhập đoạn tiếp hoặc ESC.');
+      return true;
+    }
     selectIds([added.id]);clear(false);
-    note('Đã vẽ '+entity.type.toUpperCase()+'.');
+    note(entity.type==='arc'?'ARC · R '+meters(entity.r)+' · Góc '+round(entity.sweep*180/Math.PI)+
+      '° · Cung '+meters(Math.abs(entity.sweep)*entity.r):'Đã vẽ '+entity.type.toUpperCase()+'.');
+    return true;
   }
   function modeProperties() {
     return '<details><summary>Chế độ Osnap</summary><div class="checks">'+Object.entries(snapModes).map(([key,label])=>
@@ -156,9 +169,19 @@ export function installCommands(editor) {
     side.innerHTML='<p><strong>'+e(list.length===1?entity.type.toUpperCase():plural(list.length))+'</strong></p>'+
       (list.length===1?'<p class="mono muted">'+e(entity.id.slice(0,12))+'</p><p>X '+round(box.minX)+' → '+round(box.maxX)+
       '<br>Y '+round(box.minY)+' → '+round(box.maxY)+'</p>':'')+
+      (entity.type==='line'&&list.length===1?'<p>Góc '+round(angle(...entity.points)*180/Math.PI)+'°</p><label>Chiều dài (m)'+
+        '<input id="cad-line-length" type="number" min="0.000001" step="any" value="'+round(distance(...entity.points)*unitRatio(layout().cad.unit,'m'))+
+        '"'+(available().length?'':' disabled')+'></label>':'')+
+      (entity.type==='arc'&&list.length===1?'<p>R '+meters(entity.r)+' · '+round(entity.sweep*180/Math.PI)+'° · '+meters(entity.r*Math.abs(entity.sweep))+'</p>':'')+
       (editable?'<label>Layer của đối tượng<select id="cad-object-layer">'+layout().cad.layers.filter(item=>item.visible&&!item.locked||item.id===entity.layer)
         .map(item=>option(item.id,item.name)).join('')+'</select></label>':'')+modeProperties();
     const field=q('#cad-object-layer');
+    const lengthField=q('#cad-line-length');
+    if(lengthField) lengthField.onchange=()=>{
+      if(!available().length||!lengthField.reportValidity()) return;
+      const [a,b]=entity.points;
+      patchEntities(new Map([[entity.id,{...entity,points:[a,roundPoint(at(a,designerDistance(lengthField.value,layout().cad.unit),angle(a,b))) ]}]]));
+    };
     if(field) {
       field.value=entity.layer;
       field.onchange=()=>{
@@ -232,6 +255,10 @@ export function installCommands(editor) {
     if(pending.extension) return pending.extension.point?.(p,api);
     if(modify.has(name)) return modifyAt(p);
     if(transforms.has(name)&&points.length===1) return transformSelection(points[0],p);
+    if(name==='MEASURE'&&points.length) {
+      const start=points[0];clear(false);
+      return note('Khoảng cách '+meters(distance(start,p))+' · Góc '+round(angle(start,p)*180/Math.PI)+'°.');
+    }
     points.push(p);
     const need={LINE:2,ARC:3,CIRCLE:2,RECTANGLE:2,DIMENSION:3};
     if(points.length===need[name]) {
@@ -254,7 +281,7 @@ export function installCommands(editor) {
       if(extension.edit&&!editable) return note('Cần quyền thiết kế để dùng lệnh này.');
       return extension.run(api);
     }
-    if(!editable&&(!extension||extension.edit)) return note('Tài khoản hiện chỉ có quyền xem.');
+    if(!editable&&normalized!=='MEASURE'&&(!extension||extension.edit)) return note('Tài khoản hiện chỉ có quyền xem.');
     if(normalized==='DELETE') {
       const items=available();
       if(!items.length&&callbacks.deleteSelection?.()) return;
@@ -285,21 +312,36 @@ export function installCommands(editor) {
       return create({...shape('POLYLINE',pending.points),closed});
     }
     if(pending?.extension?.enter?.(trimmed,api)) return;
+    if(pending?.name==='LINE'&&!command&&pending.points.length) return clear();
     if(!command) return;
     if(aliases[command]||extensions.has(command)||['UNDO','REDO','FIT','FULL','SELECT'].includes(command)) return run(command);
     if(!pending) return run(command);
     if(modify.has(pending.name)&&['OFFSET','FILLET'].includes(pending.name)&&pending.value===undefined) {
-      const value=Number(trimmed);
+      const value=designerDistance(trimmed,layout().cad.unit);
       if(!(value>0&&Number.isFinite(value))) return note('Nhập khoảng cách hoặc bán kính lớn hơn 0.');
       pending.value=value;return say();
     }
     const origin=pending.points.at(-1);
+    if(pending.name==='ARC'&&origin&&pending.points.length===1) {
+      const numeric=/^([^;]+);\s*([+-]?(?:\d+\.?\d*|\.\d+))$/.exec(trimmed);
+      if(numeric) {
+        const r=designerDistance(numeric[1],layout().cad.unit),sweep=Number(numeric[2])*Math.PI/180;
+        if(!(r>0&&Math.abs(sweep)>1e-8&&Math.abs(sweep)<Math.PI*2)) return note('Nhập bán kính và góc hợp lệ, ví dụ 1.5m;90.');
+        const direction=pending.direction??(editor.cursor()&&distance(origin,editor.cursor())>1e-8?angle(origin,editor.cursor()):0);
+        const start=direction-Math.sign(sweep)*Math.PI/2;
+        return create({type:'arc',c:roundPoint(at(origin,r,start+Math.PI)),r,start,sweep});
+      }
+    }
     if(origin&&Number.isFinite(Number(trimmed))) {
       const value=Number(trimmed);
-      if(pending.name==='CIRCLE') return create(shape('CIRCLE',[origin,value]));
+      if(pending.name==='CIRCLE') return create(shape('CIRCLE',[origin,designerDistance(trimmed,layout().cad.unit)]));
       if(['ROTATE','SCALE'].includes(pending.name)) return transformSelection(origin,undefined,value);
     }
-    const p=coordinates(trimmed,origin,editor.cursor(),settings.ortho);
+    const length=designerDistance(trimmed,layout().cad.unit);
+    if(pending.name==='CIRCLE'&&origin&&Number.isFinite(length)) return create(shape('CIRCLE',[origin,length]));
+    const cursor=origin&&pending.direction!==undefined?at(origin,1,pending.direction):editor.cursor();
+    let p=designerPoint(trimmed,layout().cad.unit,origin,cursor,settings.ortho);
+    if(p&&origin&&settings.ortho&&['LINE','POLYLINE'].includes(pending.name)) p=restrictOrtho(origin,p);
     if(!p) return note('Dùng X,Y, @dX,dY, @dài<góc hoặc nhập giá trị theo lệnh.');
     atPoint(p);
   }
@@ -331,6 +373,8 @@ export function installCommands(editor) {
       if(pending.name==='CIRCLE'&&points.length===2) preview=shape('CIRCLE',points);
       if(pending.name==='DIMENSION'&&points.length===3) preview=shape('DIMENSION',points);
       if(last&&!preview) guide=[last,snapped];
+      if(last&&['LINE','MEASURE'].includes(pending.name)) note(pending.name+' · '+meters(distance(last,snapped))+
+        (pending.name==='LINE'?' · Tổng '+meters((pending.total??0)+distance(last,snapped)):''));
       return;
     }
     if(!gesture||!press||distance(raw,gesture.anchor)<4&&!gesture.moved) return;
@@ -377,7 +421,11 @@ export function installCommands(editor) {
   callbacks.key=event=>{
     if(event.key==='Escape') {event.preventDefault();clear();selectIds([]);canvas.overlay.focus();return;}
     const inField=event.target.closest('input,select,textarea');
-    if(inField) return;
+    const direction={ArrowRight:0,ArrowUp:Math.PI/2,ArrowLeft:Math.PI,ArrowDown:-Math.PI/2}[event.key];
+    if(direction!==undefined&&pending?.points.length&&['LINE','POLYLINE','ARC'].includes(pending.name)&&(!inField||event.target===commandInput)) {
+      event.preventDefault();pending.direction=direction;commandInput.focus();return;
+    }
+    if(inField&&event.target!==commandInput) return;
     if(event.key==='Delete') {event.preventDefault();run('DELETE');}
     else if(event.ctrlKey&&event.key.toLowerCase()==='s') {event.preventDefault();run('SAVE');}
     else if(event.ctrlKey&&event.key==='0') {event.preventDefault();run('FULL');}
@@ -387,7 +435,7 @@ export function installCommands(editor) {
       event.preventDefault();
       q('[data-mode='+({F8:'ortho',F7:'grid',F9:'snap',F3:'osnap'}[event.key])+']').click();
     } else if(event.key==='Enter'&&pending?.name==='POLYLINE') {event.preventDefault();enter('');}
-    else if(event.key.length===1&&!event.ctrlKey&&!event.altKey&&!event.metaKey) {
+    else if(!inField&&event.key.length===1&&!event.ctrlKey&&!event.altKey&&!event.metaKey) {
       event.preventDefault();commandInput.focus();commandInput.value=event.key;
     }
   };
@@ -402,6 +450,7 @@ export function installCommands(editor) {
     q('.cad-tools').insertAdjacentHTML('beforeend',button('SELECT','SEL','Chọn đối tượng')+
       Object.entries({...draw,...edit}).map(([name,[label,short]])=>button(name,short,label+' · '+name)).join(''));
   }
+  q('[data-ribbon=draw]').insertAdjacentHTML('beforeend',button('MEASURE','Đo khoảng cách'));
   const api={run,clear,commit,properties,selected,selectIds,patchEntities,atPoint,
     pending:()=>pending,changePending(fn){if(pending){fn(pending);say();}},
     register(name,definition){extensions.set(name,definition);},

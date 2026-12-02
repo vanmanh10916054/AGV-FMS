@@ -30,6 +30,11 @@ export function registerRfidApi(api,scope,db) {
       await factoryLock(client,factory);
       const current=await getRfid(client,factory,req.params.id);
       if(current.nodeId) throw new HttpError(409,'Gỡ UID khỏi layout công bố trước khi xóa thẻ.');
+      const used=await client.query(`SELECT 1 FROM route_steps WHERE factory_id=$1 AND rfid_id=$2
+        UNION ALL SELECT 1 FROM route_versions v WHERE v.factory_id=$1 AND v.state='published'
+        AND v.snapshot->'steps' @> $3::jsonb LIMIT 1`,
+      [factory,current.id,JSON.stringify([{rfidId:current.id}])]);
+      if(used.rowCount) throw new HttpError(409,'RFID đang được sử dụng trong tuyến nháp hoặc công bố.');
       try {await client.query('DELETE FROM rfid_nodes WHERE factory_id=$1 AND id=$2',[factory,current.id]);}
       catch(error) {
         if(error.code==='23503') throw new HttpError(409,'Thẻ đang được tham chiếu trong một bản nháp tuyến.');

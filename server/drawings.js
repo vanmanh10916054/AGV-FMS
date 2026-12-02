@@ -1,5 +1,3 @@
-import express from 'express';
-import {factoryLock, transaction} from './store.js';
 import {HttpError, requireInput} from './validate.js';
 
 const limit = 12 * 1024 * 1024;
@@ -60,15 +58,6 @@ async function find(db,factory,id) {
   return row;
 }
 
-async function insert(db,factory,user,{kind,name,originalName,meta,fileId}) {
-  const {rows:[result]}=await db.query(
-    "INSERT INTO drawings(factory,version,kind,name,original_name,meta,file_id,uploader,layout_revision,status) " +
-    "SELECT $1,(SELECT COALESCE(MAX(version),0)+1 FROM drawings WHERE factory=$1),$2,$3,$4,$5,$6,$7," +
-    "COALESCE((SELECT revision FROM layouts WHERE factory=$1),0),'draft' RETURNING id,version",
-    [factory,kind,name,originalName,meta,fileId,user]);
-  return result;
-}
-
 export function registerDrawings(api,scope,db) {
   const prefix='/f/:f/drawings';
   api.get(prefix,scope('viewer',async(req,res,factory)=>{
@@ -93,55 +82,4 @@ export function registerDrawings(api,scope,db) {
     res.set({'Cache-Control':'private, no-store','Content-Disposition':'attachment','Content-Type':'application/octet-stream'});
     res.send(file.body);
   }
-  const readUpload=express.raw({type:'application/octet-stream',limit,inflate:false});
-  api.post(prefix,scope('engineer',async(req,res,factory)=>{
-    await new Promise((resolve,reject)=>{
-      readUpload(req,res,error=>error?reject(error):resolve());
-    });
-    const kind=drawingKind(req.body);
-    const payload=Buffer.from(String(req.get('X-AGV-Drawing')??''),'base64url').toString('utf8');
-    let input;
-    try {input=JSON.parse(payload);} catch {throw new HttpError(400,'Thiếu metadata bản vẽ.');}
-    const {name,originalName}=input??{};
-    requireInput(clean(name)&&clean(originalName)&&originalName.toLowerCase().endsWith('.'+kind),'Tên hoặc phần mở rộng bản vẽ không hợp lệ.');
-    const meta=drawingMetadata(input.meta);
-    const result=await transaction(db,async tx=>{
-      await factoryLock(tx,factory);
-      const {rows:[count]}=await tx.query('SELECT count(*)::int AS total FROM drawings WHERE factory=$1',[factory]);
-      if(count.total>=200) throw new HttpError(409,'Mỗi nhà máy lưu tối đa 200 phiên bản bản vẽ.');
-      const {rows:[file]}=await tx.query('INSERT INTO drawing_files(factory,body) VALUES ($1,$2) RETURNING id',[factory,req.body]);
-      return insert(tx,factory,req.user.username,{kind,name,originalName,meta,fileId:file.id});
-    });
-    res.json(result);
-  }));
-  api.put(prefix+'/:id',scope('engineer',async(req,res,factory)=>{
-    const meta=drawingMetadata(req.body);
-    await transaction(db,async tx=>{
-      await factoryLock(tx,factory);
-      const item=await find(tx,factory,req.params.id);
-      if(item.status!=='draft') throw new HttpError(409,'Chỉ được sửa bản nháp. Hãy tạo bản nháp từ phiên bản đã lưu.');
-      await tx.query('UPDATE drawings SET meta=$3 WHERE factory=$1 AND id=$2',[factory,item.id,meta]);
-    });
-    res.sendStatus(204);
-  }));
-  api.post(prefix+'/:id/:action',scope('engineer',async(req,res,factory)=>{
-    const {id,action}=req.params;
-    requireInput(['restore','publish','archive'].includes(action),'Thao tác bản vẽ không hợp lệ.');
-    const result=await transaction(db,async tx=>{
-      await factoryLock(tx,factory);
-      const item=await find(tx,factory,id);
-      if(action==='restore') {
-        const {rows:[count]}=await tx.query('SELECT count(*)::int AS total FROM drawings WHERE factory=$1',[factory]);
-        if(count.total>=200) throw new HttpError(409,'Mỗi nhà máy lưu tối đa 200 phiên bản bản vẽ.');
-        return insert(tx,factory,req.user.username,item);
-      }
-      if(action==='publish') {
-        if(item.status!=='draft') throw new HttpError(409,'Chỉ công bố bản nháp.');
-        await tx.query("UPDATE drawings SET status='archived' WHERE factory=$1 AND status='published'",[factory]);
-      }
-      await tx.query('UPDATE drawings SET status=$3 WHERE factory=$1 AND id=$2',[factory,id,action==='publish'?'published':'archived']);
-      return {id};
-    });
-    res.json(result);
-  }));
 }

@@ -56,9 +56,11 @@ export function mountPlcSettings(route,host,ctx) {
       'Có thể bật PLC thật riêng cho AGV khi nhà máy đang mô phỏng. Hãy kiểm tra tải với chu kỳ dài trước khi giảm.')+
       form('plc-connection-form',select('vehicle','AGV',vehicleOptions([]),'required')+field('host','Địa chỉ IP','text','required maxlength="45"')+
         Object.entries(connectionNumbers).map(([name,label])=>field(name,label,'number','required')).join('')+
-        select('mode','Chế độ AGV',option('read-only','PLC chỉ đọc')+option('simulation','Mô phỏng'))+
+        select('mode','Chế độ AGV',option('read-only','Real Read Only')+option('simulation','Simulation')+
+          '<option value="real-write" disabled>Real Read/Write · khóa</option>')+
         toggle('enabled','Bật kết nối')+toggle('standalone','PLC thật riêng cho AGV này')+
-        submit('Lưu kết nối')+'<button id="plc-test" type="button">Kiểm tra SLMP</button><button id="plc-delete" class="danger" type="button">Xóa kết nối</button>')+
+        submit('Lưu kết nối')+'<button id="plc-test-tcp" type="button">Kiểm tra TCP</button>'+
+        '<button id="plc-test" type="button">Kiểm tra SLMP</button><button id="plc-delete" class="danger" type="button">Xóa kết nối</button>')+
       '<p id="plc-result" aria-live="polite" class="muted"></p></div>'),badge('Chỉ đọc','teal'))+
       panel('Kết nối theo AGV','agv','<div id="plc-connections"></div>',link('tags','Quản lý tag'));
     const editor=q('#plc-connection-form');
@@ -77,6 +79,7 @@ export function mountPlcSettings(route,host,ctx) {
       const saved=vehicles.find(item=>item.id===selection.value)?.config;
       populate(editor,{...connectionDefaults,...saved});
       q('#plc-test').disabled=!saved;
+      q('#plc-test-tcp').disabled=!saved;
       q('#plc-delete').disabled=!saved;
       q('#plc-result').textContent='';
     }
@@ -100,14 +103,15 @@ export function mountPlcSettings(route,host,ctx) {
       if(selection.value===vehicle) loadEditor();
       ctx.notify('Đã lưu kết nối.');
     });
-    q('#plc-test').onclick=()=>run(async()=>{
+    for(const tcp of [false,true]) q(tcp?'#plc-test-tcp':'#plc-test').onclick=()=>run(async()=>{
       const id=selection.value;
-      const button=q('#plc-test');
+      const button=q(tcp?'#plc-test-tcp':'#plc-test');
       button.disabled=true;q('#plc-result').textContent='Đang kiểm tra…';
       try {
-        const result=await ctx.api(connectionPath(id)+'/test','POST');
+        const result=await ctx.api(connectionPath(id)+'/test'+(tcp?'?protocol=tcp':''),'POST');
         if(!dead&&selection.value===id) q('#plc-result').textContent=
-          (result.ok?'Đọc thành công':'Đọc thất bại')+' · '+(result.responseMs??'—')+' ms · End code '+endCode(result.lastEndCode)+
+          (tcp?'TCP '+(result.ok?'kết nối thành công':result.lastError??'thất bại')+' · '+(result.responseMs??'—')+' ms':
+          (result.ok?'Đọc thành công':'Đọc thất bại')+' · '+(result.responseMs??'—')+' ms · End code '+endCode(result.lastEndCode))+
           (result.d20===undefined?'':' · D20 = '+result.d20);
       } catch(error) {
         if(!dead&&selection.value===id) q('#plc-result').textContent=error.message;

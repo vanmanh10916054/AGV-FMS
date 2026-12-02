@@ -9,19 +9,6 @@ const xml=value=>e(value);
 const pair=(x,y)=>round(x)+' '+round(y);
 const xy=p=>pair(p.x,-p.y);
 
-function dxfInWorker(file,unit) {
-  return new Promise((resolve,reject)=>{
-    const worker=new Worker(new URL('./dxf-worker.js',import.meta.url),{type:'module'});
-    const timer=setTimeout(()=>finish(Error('DXF mất quá nhiều thời gian để xử lý.')),25000);
-    function finish(error,drawing) {
-      clearTimeout(timer);worker.terminate();
-      if(error) reject(error);else resolve(drawing);
-    }
-    worker.onmessage=({data})=>finish(data.error?Error(data.error):null,data.drawing);
-    worker.onerror=()=>finish(Error('Không thể mở trình xử lý DXF.'));
-    worker.postMessage({file,unit});
-  });
-}
 
 function svgBounds(source,unit) {
   if(/<!DOCTYPE|<!ENTITY/i.test(source)) throw Error('SVG chứa khai báo XML không hỗ trợ.');
@@ -171,8 +158,8 @@ function download(text,type,name) {
 export function installFiles(editor,commands) {
   const {ctx,q,button,layout,changeCad,editable,canvas,note,callbacks}=editor;
   let busy=false;
-  q('[data-ribbon=files]').innerHTML=(editable?button('IMPORT','Nhập tệp','DXF, SVG, PNG, JPG')+
-    '<input id="cad-import-file" type="file" accept=".dxf,.svg,.png,.jpg,.jpeg,.webp" hidden>':'')+
+  q('[data-ribbon=files]').innerHTML=(editable?button('IMPORT','Nhập ảnh','SVG, PNG, JPG, WebP')+
+    '<input id="cad-import-file" type="file" accept=".svg,.png,.jpg,.jpeg,.webp" hidden>':'')+
     button('EXPORTJSON','JSON')+button('EXPORTSVG','SVG')+button('EXPORTDXF','DXF');
   q('#cad-extra').insertAdjacentHTML('beforeend','<section><h2>Bản vẽ nền</h2><div id="cad-refs" class="cad-properties"></div></section>');
   const refs=q('#cad-refs');
@@ -188,17 +175,8 @@ export function installFiles(editor,commands) {
           [['x','X'],['y','Y'],['width','Rộng'],['height','Cao']].map(([key,label])=>'<label>'+label+
             '<input type="number" step="any" name="'+key+'" value="'+e(round(image[key]))+'" required></label>').join('')+
           '</div><button>Lưu kích thước/vị trí</button></form>':'')+'</div>').join('')+
-      (!background&&!cad.rasters.length?'<p class="muted">Chưa có tệp nền dạng ảnh.</p>':'')+
-      '<div id="cad-import-warnings" role="status" hidden></div>';
+      (!background&&!cad.rasters.length?'<p class="muted">Chưa có tệp nền dạng ảnh.</p>' :'');
   }
-  let warnings=[];
-  function showWarnings() {
-    const target=q('#cad-import-warnings');
-    target.hidden=!warnings.length;
-    target.textContent=warnings.join(' ');
-  }
-  const previous=callbacks.changed;
-  callbacks.changed=()=>{previous?.();render();showWarnings();};
   refs.addEventListener('click',event=>{
     const {dataset}=event.target;
     if(Object.hasOwn(dataset,'refLegacy')) {
@@ -222,23 +200,6 @@ export function installFiles(editor,commands) {
     if(fields.width<=0||fields.height<=0||Object.values(fields).some(value=>!Number.isFinite(value)||Math.abs(value)>1e9)) return note('Nhập kích thước và tọa độ hợp lệ.');
     changeCad({rasters:layout().cad.rasters.map(item=>item===image?{...image,...fields}:item)});
   };
-  function mergeDxf(parsed) {
-    const existing=layout().cad;
-    if(existing.entities.length+parsed.entities.length>20000) throw Error('Bản vẽ giới hạn 20.000 đối tượng CAD.');
-    const layers=[...existing.layers];
-    const layerIds=new Map();
-    for(const item of parsed.layers) {
-      let name=item.name.trim().slice(0,64)||'DXF 0',suffix=2;
-      const base=name;
-      while(layers.some(layer=>layer.name.toLowerCase()===name.toLowerCase())) name=base.slice(0,56)+' · DXF '+suffix++;
-      const id=newId();
-      layers.push({...item,name,id,locked:true});
-      layerIds.set(item.name,id);
-    }
-    if(layers.length>256) throw Error('Bản vẽ giới hạn 256 layer.');
-    const mapped=parsed.entities.map(entity=>({...entity,id:newId(),layer:layerIds.get(entity.layer)}));
-    changeCad({layers,entities:[...existing.entities,...mapped]});
-  }
   commands.register('IMPORT',{edit:true,run:()=>q('#cad-import-file')?.click()});
   if(editable) q('#cad-import-file').onchange=async event=>{
     const file=event.target.files[0];
@@ -250,21 +211,14 @@ export function installFiles(editor,commands) {
     note('Đang đọc '+file.name+'…');
     try {
       const unit=layout().cad.unit;
-      const dxf=/\.dxf$/i.test(file.name);
-      if(!dxf&&!/\.(svg|png|jpe?g|webp)$/i.test(file.name)) throw Error('Chỉ hỗ trợ DXF, SVG, PNG, JPG hoặc WebP.');
-      const result=await (dxf?dxfInWorker(file,unit):rasterize(file,unit));
+      if(!/\.(svg|png|jpe?g|webp)$/i.test(file.name)) throw Error('Chỉ hỗ trợ SVG, PNG, JPG hoặc WebP.');
+      const result=await rasterize(file,unit);
       if(editor.isDead()) return;
       if(unit!==layout().cad.unit) throw Error('Đơn vị bản vẽ đã thay đổi. Nhập lại tệp.');
-      warnings=dxf?result.warnings:[];
-      if(dxf) mergeDxf(result);
-      else {
-        const rasters=layout().cad.rasters;
-        if(rasters.length>=10||rasters.reduce((sum,image)=>sum+image.data.length,result.data.length)>6500000) throw Error('Dung lượng ảnh nền đã đạt giới hạn.');
-        changeCad({rasters:[...rasters,result]});
-      }
-      showWarnings();canvas.fit();editor.status();
-      note(dxf?'Đã nhập '+result.entities.length+' đối tượng. '+(warnings.length?warnings.join(' '):'Layer nhập được khóa.'):
-        'Đã nhập ảnh nền khóa. Có thể chỉnh vị trí hoặc kích thước trong Bản vẽ nền.');
+      const rasters=layout().cad.rasters;
+      if(rasters.length>=10||rasters.reduce((sum,image)=>sum+image.data.length,result.data.length)>6500000) throw Error('Dung lượng ảnh nền đã đạt giới hạn.');
+      changeCad({rasters:[...rasters,result]});canvas.fit();editor.status();
+      note('Đã nhập ảnh nền khóa.');
     } catch(error){note(error.message);}
     finally {busy=false;if(!editor.isDead()) q('[data-cmd=IMPORT]').disabled=false;}
   };

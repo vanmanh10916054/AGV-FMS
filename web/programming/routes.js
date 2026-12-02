@@ -3,7 +3,6 @@ import {actions,encodeCsv,formatUID,groups,MAX_STEPS,parseCsv,parseUID,routeName
 import {generatePlcPreview,gxPreview,stepAddress} from './encoder.js';
 import {validateRoute} from './validation.js';
 import {mountProgrammingMap} from './map.js';
-import {watchDrawing} from '../cad/drawing-page.js';
 import {actionOptions,download} from './rfid.js';
 
 const btn=(id,label,primary=false)=>'<button id="'+id+'" type="button"'+(primary?' class="primary"':'')+'>'+label+'</button>';
@@ -30,6 +29,7 @@ export function mountRoutePage(host,ctx) {
     panel('Mặt bằng và thứ tự RFID','map',slot('route-map'))+
     panel('RFID và chức năng','edit',body('<div class="form-grid">'+select('card','Thẻ RFID','')+
       '<p id="route-card"></p>'+enabled(select('action','Chức năng',actionOptions())+
+      '<label><input type="checkbox" name="appendByClick"> Thêm bước khi bấm RFID</label>'+
       btn('route-add-step','Thêm bước',true)+btn('route-insert-step','Chèn tại dòng chọn'))+'</div>'))+'</div>'+
     panel('Bảng lập trình · tối đa 24 bước','tasks',body('<div class="form-grid">'+input('name','Tên tuyến','maxlength="100"')+
     input('description','Mô tả','maxlength="500"')+input('selectorValue','Giá trị chọn tuyến','type="number" min="0" max="65535"')+
@@ -65,8 +65,10 @@ export function mountRoutePage(host,ctx) {
   const currentKey=()=>json(route?{name:route.name,description:route.description,layoutVersion:route.layoutVersion,
     selectorValue:route.selectorValue,steps:route.steps}:null);
   const dirty=()=>currentKey()!==clean&&Boolean(route);
-  const programMap=mountProgrammingMap(q('#route-map'),state.layout,{onSelect:card=>choose(card)});
-  const drawing=watchDrawing(ctx,programMap);
+  const programMap=mountProgrammingMap(q('#route-map'),state.layout,{directions:true,onSelect:card=>{
+    choose(card);
+    if(edit&&get('appendByClick')?.checked) void ctx.run(()=>addStep());
+  }});
   const compared=new Map();
   const validation=()=>route?validateRoute(route,state.layout,state.revision,cards,mapping(),state.drawing):{issues:[],steps:[],paths:[]};
   const snapshot=()=>structuredClone(route);
@@ -385,7 +387,7 @@ export function mountRoutePage(host,ctx) {
   populateVehicles();void ctx.run(load);
   return {update(next){const changed=next.revision!==state.revision;
     const referenceChanged=next.drawing?.id!==state.drawing?.id;
-    state=next;populateVehicles();drawing.update(next.drawing);if(referenceChanged) renderEditor();
+    state=next;populateVehicles();if(referenceChanged) renderEditor();
     if(changed){programMap.updateModel(next.layout);renderEditor();void ctx.run(refreshCards);}},isDirty:dirty,
-    dispose(){dead=true;drawing.dispose();programMap.dispose();}};
+    dispose(){dead=true;programMap.dispose();}};
 }

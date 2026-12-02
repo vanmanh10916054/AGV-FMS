@@ -10,7 +10,7 @@ import pg from 'pg';
 import {WebSocket} from 'ws';
 import {makeDrawing} from '../web/cad/model.js';
 import {environment} from '../scripts/env.js';
-import {samplePdf,sampleDxf} from './drawing-fixtures.js';
+import {samplePdf} from './drawing-fixtures.js';
 import {freshReference} from '../web/cad/reference.js';
 
 const enabled = environment('test').RUN_INTEGRATION === '1';
@@ -157,31 +157,23 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
   await api(path41+'/publish',200,admin,'POST',{revision:restored41.revision});
   assert.ok((await api(path41+'/versions',200,admin)).some(version=>version.state==='archived'));
   assert.ok((await api(qa+'/programming/audit',200,admin)).some(event=>event.event==='MOCK_TRANSFER'));
-  const upload=async (token,file,name,status,meta=freshReference())=>{
-    const reply=await fetch(root+'/api'+qa+'/drawings',{method:'POST',headers:{
-      Authorization:'Bearer '+token,'Content-Type':'application/octet-stream',
-      'X-AGV-Drawing':Buffer.from(JSON.stringify({name,originalName:name,meta})).toString('base64url')},body:file});
-    assert.equal(reply.status,status,await reply.clone().text());
-    return reply.json();
-  };
-  await upload(engineer,samplePdf(),'plan.pdf',403);
-  await upload(admin,Buffer.from('invalid'),'plan.pdf',415);
-  await upload(admin,Buffer.alloc((12<<20)+1),'plan.pdf',413);
   const original=samplePdf();
-  const imported=await upload(admin,original,'plan.pdf',200,{...freshReference(),page:2});
-  await api(qa+'/drawings/'+imported.id+'/file',404,admin);
-  await api(qa+'/drawings/'+imported.id+'/publish',200,admin,'POST');
-  const media=await fetch(root+'/api'+qa+'/drawings/'+imported.id+'/file',{headers:{Authorization:'Bearer '+admin}});
+  const {rows:[file]}=await db.query('INSERT INTO drawing_files(factory,body) VALUES($1,$2) RETURNING id',['QA41',original]);
+  const {rows:[legacyDrawing]}=await db.query(
+    "INSERT INTO drawings(factory,version,kind,name,original_name,file_id,meta,status,uploader,layout_revision) "+
+    "VALUES($1,1,'pdf','Legacy plan','plan.pdf',$2,$3,'published','admin',1) RETURNING id",
+    ['QA41',file.id,{...freshReference(),page:2}]);
+  const media=await fetch(root+'/api'+qa+'/drawings/'+legacyDrawing.id+'/file',{headers:{Authorization:'Bearer '+admin}});
   assert.deepEqual(Buffer.from(await media.arrayBuffer()),original);
   assert.equal((await api(qa+'/state',200,admin)).drawing.meta.page,2);
-  await api('/f/NM1/drawings/'+imported.id+'/file',404,admin);
-  const second=await upload(admin,Buffer.from(sampleDxf),'layout.dxf',200);
-  await api(qa+'/drawings/'+second.id+'/publish',200,admin,'POST');
+  await api('/f/NM1/drawings/'+legacyDrawing.id+'/file',404,admin);
+  await api(qa+'/drawings',404,admin,'POST',{});
+  await api(qa+'/drawings/'+legacyDrawing.id+'/restore',404,admin,'POST');
   assert.equal((await api(qa+'/rfids',200,admin)).length,3);
   assert.equal((await api(path41,200,admin)).steps.length,3);
-  const copy=await api(qa+'/drawings/'+imported.id+'/restore',200,admin,'POST');
-  assert.ok(copy.version>second.version);
-  assert.equal((await api(qa+'/drawings/versions',200,admin)).find(row=>row.id===copy.id).layoutRevision,1);
+  await api(path41+'/write',403,engineer,'POST');
+  await api(path41+'/write',423,admin,'POST');
+  assert.ok((await api(qa+'/programming/sync-history',200,admin)).some(row=>row.event==='PLC_WRITE_BLOCKED'));
   await api(qa+'/activity/maintenance',204,admin,'POST',{title:'Fixture kiểm tra',dueDate:'2026-01-01'});
   assert.equal((await api(qa+'/activity/kpi',200,admin)).due,1);
   const [maintenance]=await api(qa+'/activity/maintenance',200,admin);
