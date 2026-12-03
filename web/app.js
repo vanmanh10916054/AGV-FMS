@@ -1,7 +1,7 @@
 import {$, icon, option} from './ui.js';
 import {groups, pages, renderPage} from './pages.js';
 
-const emptyState = () => ({layout:null, revision:null, vehicles:[], tasks:[], traffic:{reserved:[],waiting:null}});
+const emptyState = () => ({layout:null, revision:null, vehicles:[]});
 const sessionKey = 'agv-fms-session';
 let token = sessionStorage.getItem(sessionKey) || '';
 let user;

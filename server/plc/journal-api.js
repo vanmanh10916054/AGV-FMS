@@ -8,11 +8,12 @@ export function registerJournalApi(api,scope,db,service) {
     const live=new Map(service.inspect(factory).map(value=>[value.id,value]));
     const {rows:events}=await db.query(`SELECT id,vehicle_id,occurred_at,code,end_code FROM communication_events
       WHERE factory_id=$1 ORDER BY id DESC LIMIT 100`,[factory]);
-    res.json({vehicles:vehicles.map(({id,name,config,mode})=>{
+    res.json({vehicles:vehicles.map(({id,name,config})=>{
       const data=live.get(id);
-      const state=mode!=='read-only'||config?.mode==='simulation'?'simulation':!config?'unconfigured':
-        !service.allows(config.host,config.port)?'disallowed':!config.enabled?'disabled':'disconnected';
-      return {id,name,state,host:config?.host,port:config?.port,...data};
+      const state=!config||config.mode==='simulation'?'simulation':
+        !service.allows(config.host,config.port,factory,id)?'disallowed':!config.enabled?'disabled':'disconnected';
+      return {id,name,state,mode:config?.mode??'simulation',quality:state==='simulation'?'simulation':'offline',
+        host:config?.host,port:config?.port,...data};
     }),events});
   }));
 

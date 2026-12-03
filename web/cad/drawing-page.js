@@ -1,4 +1,4 @@
-﻿import {openReference,referencePage} from './reference.js';
+import {openReference,referencePage} from './reference.js';
 import {option} from '../ui.js';
 import {mountProgrammingMap} from '../programming/map.js';
 

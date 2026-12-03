@@ -17,23 +17,23 @@ export function stepAddress(index) {
   if(!Number.isInteger(index)||index<0||index>=MAX_STEPS) throw Error('Chỉ số bước ngoài phạm vi 0–23.');
   return {rfid:RFID_START+2*index,action:ACTION_START+2*index};
 }
-function checked(steps) {
+function checked(steps,draft=false) {
   if(!Array.isArray(steps)||steps.length>MAX_STEPS||steps.some((step,index)=>
-    !validUID(step?.uid)||!Number.isInteger(step.action)||!Object.hasOwn(actions,step.action)||
+    !validUID(step?.uid)||(!(draft&&step.action===null)&&(!Number.isInteger(step.action)||!Object.hasOwn(actions,step.action)))||
     step.sequence!==undefined&&step.sequence!==index+1)) throw Error('Tuyến có UID, mã chức năng hoặc thứ tự không hợp lệ.');
 }
-export function encodeRfidArray(steps,mapping) {
-  checked(steps);
+export function encodeRfidArray(steps,mapping,draft=false) {
+  checked(steps,draft);
   return Array.from({length:MAX_STEPS},(_,i)=>{
     const value=steps[i]?.uid??(mapping.unused==='value'?mapping.unusedRfid:null);
     return value===null?null:splitWords(value,mapping.wordOrder);
   });
 }
-export function encodeActionArray(steps,mapping) {
-  checked(steps);
+export function encodeActionArray(steps,mapping,draft=false) {
+  checked(steps,draft);
   if(!['UINT16','UINT32'].includes(mapping.actionType)) throw Error('Cần chọn kiểu dữ liệu Action.');
   return Array.from({length:MAX_STEPS},(_,i)=>{
-    const value=steps[i]?.action??(mapping.unused==='value'?mapping.unusedAction:null);
+    const value=steps[i]?steps[i].action:(mapping.unused==='value'?mapping.unusedAction:null);
     if(value===null) return null;
     if(mapping.actionType==='UINT32') return splitWords(value,mapping.wordOrder);
     if(!validWord(value)) throw Error('Giá trị Action UINT16 ngoài phạm vi.');
@@ -55,11 +55,11 @@ export function safeMemoryAddress(address,mapping) {
     address>=ACTION_START&&address<ACTION_START+48&&(mapping.actionType==='UINT32'||(address-ACTION_START)%2===0));
 }
 export function generatePlcPreview(steps,mapping,readback={}) {
-  checked(steps);
+  checked(steps,true);
   let rfids,actionWords;
-  if(orders.includes(mapping.wordOrder)) rfids=encodeRfidArray(steps,mapping);
+  if(orders.includes(mapping.wordOrder)) rfids=encodeRfidArray(steps,mapping,true);
   if(['UINT16','UINT32'].includes(mapping.actionType)&&(mapping.actionType==='UINT16'||orders.includes(mapping.wordOrder))) {
-    actionWords=encodeActionArray(steps,mapping);
+    actionWords=encodeActionArray(steps,mapping,true);
   }
   return Array.from({length:MAX_STEPS},(_,i)=>{
     const step=steps[i],{rfid,action}=stepAddress(i);
@@ -67,7 +67,7 @@ export function generatePlcPreview(steps,mapping,readback={}) {
     const readRfidWords=[readback[rfid],readback[rfid+1]];
     const readActionWords=mapping.actionType==='UINT32'?[readback[action],readback[action+1]]:[readback[action]];
     const cells=[...(rfidWords??[]).map((value,n)=>({address:rfid+n,value})),...(actWords??[]).map((value,n)=>({address:action+n,value}))];
-    const status=!cells.length||cells.some(cell=>!validWord(readback[cell.address]))?'Unknown':
+    const status=step?.action===null||!cells.length||cells.some(cell=>!validWord(readback[cell.address]))?'Unknown':
       cells.some(cell=>readback[cell.address]!==cell.value)?'Mismatch':'Match';
     return {sequence:i+1,cardNumber:step?.cardNumber??null,uid:step?.uid??null,hex:formatUID(step?.uid,true),
       low:step?step.uid%65536:null,high:step?Math.floor(step.uid/65536):null,rfidAddress:'D'+rfid+'–D'+(rfid+1),

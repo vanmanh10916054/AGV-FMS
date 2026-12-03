@@ -9,6 +9,10 @@ import {transaction} from '../server/store.js';
 
 const [operation,filename]=process.argv.slice(2);
 const migration=['init','migrate','seed'].includes(operation);
+const stopping=new AbortController();
+if(migration) for(const signal of ['SIGINT','SIGTERM',...(process.platform==='win32'?['SIGBREAK']:[])]) {
+  process.on(signal,()=>stopping.abort());
+}
 function pgBinary(name,bin) {
   if(bin) return join(bin,process.platform==='win32'?name+'.exe':name);
   if(process.platform!=='win32') return name;
@@ -41,6 +45,7 @@ async function main() {
       const {rows:[row]}=await appDb.query("SELECT current_setting('server_version') AS version,inet_server_port() AS port");
       console.log(JSON.stringify({serverVersion:row.version,port:row.port,...await databaseFingerprint(appDb)}));
     } else if(migration) {
+      stopping.signal.throwIfAborted();
       if(operation==='init'&&DATABASE_ADMIN_URL) {
         const adminUrl=new URL(DATABASE_ADMIN_URL);
         if(adminUrl.hostname!==url.hostname||(adminUrl.port||'5432')!==(url.port||'5432')) throw new CommandError('DATABASE_ADMIN_URL phải cùng máy chủ và cổng PostgreSQL.');
@@ -54,9 +59,10 @@ async function main() {
           }
         } finally {await admin.end();}
       }
-      const lease=await lockDatabase(appDb);
+      const lease=await lockDatabase(appDb,{retryMs:5000,signal:stopping.signal,role:'migration',onLost:()=>stopping.abort()});
       try {
         await migrateDatabase(appDb,ADMIN_PASSWORD);
+        stopping.signal.throwIfAborted();
         if(operation==='seed') await transaction(appDb,async client=>{
           const {rows}=await client.query('SELECT factory FROM layouts ORDER BY factory');
           for(const row of rows) {
@@ -92,6 +98,7 @@ async function main() {
   } finally {await appDb.end();}
 }
 main().catch(error=>{
+  if(error.name==='AbortError') return;
   const known=new Set(['AGV_SCHEMA_IN_USE','AGV_ADMIN_PASSWORD']);
   const code=typeof error.code==='string'&&/^[A-Z0-9_]{1,32}$/.test(error.code)?error.code:'INTERNAL';
   console.error(error instanceof EnvironmentError||error instanceof CommandError||known.has(code)?error.message:

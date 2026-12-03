@@ -2,19 +2,17 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readDxf} from '../web/import-layout.js';
 import {motionPosition} from '../web/geometry.js';
-import {choose} from './routing.js';
+import {findPath,navigationGraph} from '../web/cad/navigation.js';
 import {validLayout} from './validate.js';
 
 test('curve length and simulation position follow the control point', () => {
   const nodes = [{id:'A',x:0,y:0},{id:'B',x:100,y:0}];
   const edges = [{from:'A',to:'B',control:{x:50,y:100}}];
-  const vehicles = [{id:'AGV',online:true,status:'idle',battery:90,node:'A'}];
-  const {route} = choose({nodes,edges},vehicles,'B');
+  const route=findPath(navigationGraph({nodes,edges}),'A','B');
   const motion = {...route,end:nodes[1],duration:1000};
   assert.ok(route.cost > 100);
   assert.deepEqual(motionPosition(motion,500),{x:50,y:50});
   assert.deepEqual(motionPosition(motion,1100),{x:100,y:0});
-  assert.equal(choose({nodes,edges},vehicles,'B',{reserved:new Set(['B'])}),null);
 });
 
 test('DXF 2D import uses ENTITIES, flips Y and preserves polyline curvature', () => {

@@ -4,6 +4,7 @@ import {fileURLToPath} from 'node:url';
 import {isAbsolute, join} from 'node:path';
 import {parseEnv} from 'node:util';
 import {endpointPolicy} from '../server/plc/config.js';
+import {loopbackHost,privateEndpoint,writeRanges} from '../server/plc/memory.js';
 
 export const root = fileURLToPath(new URL('../', import.meta.url));
 export const server = join(root, 'server');
@@ -81,10 +82,16 @@ const definitions = {
     valid: value => value === '' || (isAbsolute(value) && !value.includes('\0'))},
   JWT_SECRET: secret(32, 'replace-with-at-least-32-random-characters'),
   ADMIN_PASSWORD: secret(12, 'replace-with-strong-password'),
+  PLC_DEVELOPMENT_MODE: {...choice('false','false','true'),optionalFile:true},
+  PLC_DEV_WRITE_RANGES: {fallback:'',optionalFile:true,expected:'danh sách vùng D/R/M như D200-D220,R100,M50',
+    valid: value => {writeRanges(value);return true;}},
   PLC_MODE: choice('simulation', 'simulation', 'read-only'),
   PLC_ALLOWED_ENDPOINTS: {fallback: '', expected: 'danh sách IP/CIDR:cổng hợp lệ, phân cách bằng dấu phẩy',
     valid: value => {endpointPolicy(value); return true;}},
   PLC_MAX_CONNECTIONS: integer('32', 1, 256),
+  PLC_ENROLLMENT_NETWORKS: {fallback: '', optionalFile: true,
+    expected: 'danh sách chính xác IP hoặc CIDR và cổng được phê duyệt, phân cách bằng dấu phẩy',
+    valid: value => {endpointPolicy(value); return true;}},
   PLC_MAX_REQUESTS: {...integer(undefined, 1, 256),
     defaultFrom: source => String(Math.min(8, Number(source.PLC_MAX_CONNECTIONS ?? 32)))},
   PLC_HISTORY_INTERVAL_MS: integer('15000', 1000, 3600000),
@@ -108,6 +115,7 @@ const groups = {
 };
 
 export const environmentKeys = Object.freeze(Object.keys(definitions));
+export const optionalFileKeys = Object.freeze(environmentKeys.filter(key=>definitions[key].optionalFile));
 
 export function validateEnvironment(source, keys = environmentKeys) {
   const config = {};
@@ -128,6 +136,9 @@ export function validateEnvironment(source, keys = environmentKeys) {
   }
   if (config.PLC_MAX_REQUESTS > config.PLC_MAX_CONNECTIONS) {
     issues.push('PLC_MAX_REQUESTS phải nhỏ hơn hoặc bằng PLC_MAX_CONNECTIONS.');
+  }
+  if (config.HOST!==undefined&&!loopbackHost(config.HOST)&&!privateEndpoint(config.HOST,1)) {
+    issues.push('HOST phải là loopback hoặc địa chỉ IPv4 riêng của máy chủ.');
   }
   if (issues.length) throw new EnvironmentError(issues);
   return config;

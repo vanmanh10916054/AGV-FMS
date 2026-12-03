@@ -1,15 +1,15 @@
 import {escape as e,option} from '../ui.js';
 import {parseUID} from '../programming/model.js';
-import {motionPosition,pointOnSegment,segmentLength} from '../geometry.js';
+import {pointOnSegment,segmentLength} from '../geometry.js';
 import {hitDistance} from './edit.js';
-import {appendRoutes,diagnoseGraph,edgeId,findPath,navigationGraph,navTypes} from './navigation.js';
+import {appendRoutes,diagnoseGraph,edgeId,navTypes} from './navigation.js';
 import {at,arcThrough,distance,finitePoint,invertY,layerFor,newId,point,round} from './model.js';
 
 const keys={
   RFID:'rfid',WAIT:'wait',CHARGER:'charger',PICKUP:'pickup',DROPOFF:'dropoff',MACHINE:'machine',
   CALLBUTTON:'call',LANECHANGE:'lane',INTERSECTION:'intersection',NODE:'point'
 };
-const LABELS={ROUTE:'Tuyến AGV',CURVEROUTE:'Tuyến cong',ASROUTE:'Đổi CAD thành tuyến',TRAFFICZONE:'Vùng giao thông'};
+const LABELS={ROUTE:'Tuyến AGV',CURVEROUTE:'Tuyến cong',ASROUTE:'Đổi CAD thành tuyến'};
 const formField=(label,name,value,type='text',attrs='')=>
   '<label>'+e(label)+'<input type="'+type+'" name="'+name+'" value="'+e(value??'')+'" '+attrs+'></label>';
 const num=(label,name,value,attrs='')=>formField(label,name,value,'number','step="any" '+attrs);
@@ -18,36 +18,18 @@ const idPattern=/^[A-Za-z0-9_.-]{1,64}$/;
 const toNumber=value=>String(value??'').trim()===''?undefined:Number(value);
 
 export function installGraph(editor,commands) {
-  const {q,ctx,button,editable,settings,callbacks,layout,canvas,note,layer}=editor;
-  let focus,drag,simulation,simulateFrame=0,zonePoints=[];
+  const {q,button,editable,settings,callbacks,layout,canvas,note,layer}=editor;
+  let focus,drag;
   q('[data-ribbon=edit]').insertAdjacentHTML('afterend','<div class="cad-toolgroup" data-ribbon="agv">'+
     (editable?Object.entries(LABELS).map(([command,label])=>button(command,label,command)).join('')+
       '<label><span class="sr-only">Đối tượng AGV</span><select id="cad-agv-type">'+Object.entries(keys).map(([command,type])=>option(command,navTypes[type])).join('')+'</select></label>'+
       button('PLACEAGV','Đặt điểm'):'')+button('CHECKGRAPH','Kiểm tra graph')+'</div>');
-  q('#cad-extra').insertAdjacentHTML('beforeend','<section><h2>Navigation Graph</h2><div class="cad-properties"><form id="cad-simulate" class="cad-dock-form">'+
-    '<div class="row"><label>Từ điểm<select name="from" required></select></label><label>Đến điểm<select name="to" required></select></label></div>'+
-    '<label>Thuật toán<select name="algorithm"><option value="dijkstra">Dijkstra</option><option value="astar">A*</option></select></label>'+
-    '<div class="row"><button type="submit">Mô phỏng tìm đường</button><button type="button" data-cmd="CLEARPATH">Xóa dấu tuyến</button></div></form>'+
-    '<p id="cad-graph-output" class="cad-message muted" aria-live="polite"></p></div></section>');
-  const sim=q('#cad-simulate');
+  q('#cad-extra').insertAdjacentHTML('beforeend','<section><h2>Kiểm tra mạng line</h2><p id="cad-graph-output" class="cad-message muted" aria-live="polite"></p></section>');
   const graphOutput=q('#cad-graph-output');
   const navLayer=node=>node.layer??layerFor[node.type]??'AGV_LINE';
   const unlocked=id=>editable&&layer(id)?.visible!==false&&!layer(id)?.locked;
   const visible=id=>layer(id)?.visible!==false;
-  function refresh() {
-    const nodes=layout().nodes;
-    const sorted=[...nodes].sort((a,b)=>Number(b.rfid!==undefined)-Number(a.rfid!==undefined));
-    const options=sorted.map(node=>option(node.id,node.id+(node.rfid===undefined?'':' · RFID '+node.rfid)+(node.label?' · '+node.label:''))).join('');
-    for(const field of [sim.elements.from,sim.elements.to]) {
-      const previous=field.value;
-      field.innerHTML=options;
-      if(nodes.some(node=>node.id===previous)) field.value=previous;
-      else if(field===sim.elements.to&&nodes.length>1) field.selectedIndex=1;
-    }
-    sim.querySelector('[type=submit]').disabled=nodes.length<2;
-  }
   const readFocus=()=>focus?.type==='node'?layout().nodes.find(node=>node.id===focus.id):
-    focus?.type==='zone'?(layout().zones??[]).find(zone=>zone.id===focus.id):
       focus?.type==='handle'||focus?.type==='edge'?layout().edges.find((edge,index)=>edgeId(edge,index)===focus.id):undefined;
   const pointNear=(p,tolerance)=>{
     let best,delta=tolerance;
@@ -79,11 +61,6 @@ export function installGraph(editor,commands) {
     if(focus?.type==='edge'&&active?.control&&unlocked('AGV_LINE')&&distance(invertY(active.control),p)<7/canvas.scale()) return {...focus,type:'handle'};
     const node=pointNear(p,8/canvas.scale());
     if(node) return {type:'node',id:node.id};
-    for(const zone of layout().zones??[]) {
-      if(visible(zone.layer??'TRAFFIC_ZONE')&&hitDistance({type:'polyline',closed:true,points:zone.points.map(invertY)},p)<7/canvas.scale()) {
-        return {type:'zone',id:zone.id};
-      }
-    }
     return visible('AGV_LINE')?routeNear(p):null;
   }
   function finish(message) {commands.clear(false);note(message);canvas.draw();}
@@ -145,28 +122,6 @@ export function installGraph(editor,commands) {
     commands.commit(result.layout,false);commands.selectIds([]);
     finish('Đã thêm '+result.added+' đoạn tuyến. Hình CAD gốc được giữ lại.');
   }});
-  commands.register('TRAFFICZONE',{edit:true,prompts:['Chọn các đỉnh vùng · Enter để hoàn tất'],
-    run:()=>{zonePoints=[];},point:p=>{
-      if(!unlocked('TRAFFIC_ZONE')) return note('Mở khóa và hiện layer TRAFFIC_ZONE.');
-      if(zonePoints.length>=200) return note('Vùng giao thông tối đa 200 đỉnh.');
-      zonePoints=[...zonePoints,p];
-      note('TRAFFICZONE · '+zonePoints.length+' đỉnh · Enter hoặc CLOSE để hoàn tất.');
-    },enter:value=>{
-      if(value&&value.toUpperCase()!=='CLOSE') return false;
-      if(zonePoints.length<3) {note('Cần ít nhất ba đỉnh.');return true;}
-      const area=zonePoints.reduce((sum,p,i)=>{
-        const q=zonePoints[(i+1)%zonePoints.length];
-        return sum+p.x*q.y-p.y*q.x;
-      },0);
-      if(Math.abs(area)<=1e-10) {note('Vùng cần có diện tích khác 0.');return true;}
-      const id=newId();
-      const zone={id,name:'Vùng '+((layout().zones?.length??0)+1),layer:'TRAFFIC_ZONE',
-        points:zonePoints.map(invertY),routes:[],limit:1,notes:''};
-      commands.commit({...layout(),zones:[...(layout().zones??[]),zone]},false);
-      focus={type:'zone',id};commands.properties();finish('Đã tạo vùng giao thông.');
-      return true;
-    }});
-
   function graphSelection() {
     const target=readFocus();
     if(!target) return false;
@@ -190,14 +145,6 @@ export function installGraph(editor,commands) {
       const fields=q('#cad-nav-properties').elements;
       fields.type.value=target.type??'point';
       if(fields.callPoint) fields.callPoint.value=target.callPoint??'';
-    } else if(focus.type==='zone') {
-      const routes=layout().edges.map((edge,index)=>[edgeId(edge,index),edge.from+' → '+edge.to]);
-      side.innerHTML='<form id="cad-nav-properties"><h3>Vùng giao thông</h3><fieldset'+(unlocked(target.layer??'TRAFFIC_ZONE')?'':' disabled')+'>'+
-        formField('Tên vùng','name',target.name,'text','maxlength="100" required')+num('Giới hạn xe','limit',target.limit,'min="1" max="1000" required')+
-        '<label>Tuyến thuộc vùng<select name="routes" multiple size="5">'+routes.map(([id,label])=>
-          '<option value="'+e(id)+'"'+(target.routes.includes(id)?' selected':'')+'>'+e(label)+'</option>').join('')+'</select></label>'+
-        '<label>Ghi chú<textarea name="notes" maxlength="500">'+e(target.notes??'')+'</textarea></label>'+
-        '<div class="row"><button type="submit">Áp dụng</button>'+button('DELETE','Xóa vùng')+'</div></fieldset></form>';
     } else {
       const a=layout().nodes.find(node=>node.id===target.from),b=layout().nodes.find(node=>node.id===target.to);
       const length=segmentLength({...target,a,b});
@@ -252,11 +199,6 @@ export function installGraph(editor,commands) {
           {buttonCode:undefined,priority:undefined,callPoint:undefined,plcAddress:undefined})
       }:node);
       commands.commit(next,false);
-    } else if(focus.type==='zone') {
-      if(!unlocked(target.layer??'TRAFFIC_ZONE')) return;
-      const limit=Number(fields.limit),name=fields.name.trim();
-      if(!name||!Number.isInteger(limit)||limit<1||limit>1000) return note('Nhập tên và giới hạn số xe hợp lệ.');
-      commands.commit({...layout(),zones:layout().zones.map(zone=>zone===target?{...zone,name,limit,notes:fields.notes,routes:data.getAll('routes')}:zone)},false);
     } else {
       if(!unlocked('AGV_LINE')) return;
       const cost=toNumber(fields.cost),maxSpeed=toNumber(fields.maxSpeed);
@@ -280,9 +222,6 @@ export function installGraph(editor,commands) {
       commands.commit({...source,nodes:source.nodes.filter(node=>node!==target).map(node=>node.callPoint===target.id?{...node,callPoint:undefined}:node),
         edges:source.edges.flatMap((edge,index)=>removed.has(edgeId(edge,index))?[]:[{...edge,id:edgeId(edge,index)}]),
         ...(source.zones&&{zones:source.zones.map(zone=>({...zone,routes:zone.routes.filter(id=>!removed.has(id))}))})},false);
-    } else if(focus.type==='zone') {
-      if(!unlocked(target.layer??'TRAFFIC_ZONE')) return true;
-      commands.commit({...source,zones:source.zones.filter(zone=>zone!==target)},false);
     } else {
       if(!unlocked('AGV_LINE')) return true;
       const id=focus.id;
@@ -293,33 +232,8 @@ export function installGraph(editor,commands) {
     return true;
   }
 
-  function clearPath() {
-    cancelAnimationFrame(simulateFrame);simulation=undefined;canvas.draw();
-  }
-  function animate(frame) {
-    if(!simulation||editor.isDead()) return;
-    const elapsed=frame-simulation.start;
-    simulation.target=invertY(motionPosition(simulation.motion,elapsed));
-    canvas.paintOverlay();
-    if(elapsed<simulation.motion.duration) simulateFrame=requestAnimationFrame(animate);
-  }
-  sim.onsubmit=event=>{
-    event.preventDefault();
-    clearPath();
-    const {from,to,algorithm}=Object.fromEntries(new FormData(sim));
-    if(from===to) {graphOutput.textContent='Chọn hai điểm khác nhau.';return;}
-    const result=findPath(navigationGraph(layout(),{speed:ctx.state.speed}),from,to,{algorithm});
-    if(!result) {graphOutput.textContent='Không tìm thấy đường từ '+from+' đến '+to+'.';return;}
-    graphOutput.textContent=(algorithm==='astar'?'A*':'Dijkstra')+' · '+result.path.join(' → ')+' · '+
-      round(result.length)+' '+layout().cad.unit+' · Chi phí '+round(result.cost);
-    simulation={links:result.links,start:performance.now(),motion:{segments:result.segments,travelTime:result.travelTime,
-      duration:Math.max(500,Math.min(12000,result.travelTime||1000)),distance:result.length,end:layout().nodes.find(node=>node.id===to)}};
-    if(!settings.graph) q('[data-mode=graph]').click();
-    canvas.draw();simulateFrame=requestAnimationFrame(animate);
-  };
-  commands.register('CLEARPATH',{run:()=>{clearPath();graphOutput.textContent='';}});
   commands.register('CHECKGRAPH',{run:()=>{
-    const {errors,warnings}=diagnoseGraph(layout(),sim.elements.from.value);
+    const {errors,warnings}=diagnoseGraph(layout());
     const message=[...errors,...warnings].join(' ')||'Không phát hiện lỗi kết nối.';
     graphOutput.textContent=message;
     note(message);
@@ -349,14 +263,8 @@ export function installGraph(editor,commands) {
     const target=readFocus();
     const moving=drag?.type==='node'?layout().nodes.find(node=>node.id===drag.id):null;
     const activeEdge=focus?.type==='edge'?target:undefined;
-    return {route:simulation,selectedNode:moving?{...moving,...invertY(drag.p)}:focus?.type==='node'?target:undefined,
-      selectedEdge:drag?.type==='handle'&&activeEdge?{...activeEdge,control:invertY(drag.p)}:activeEdge,
-      ...(commands.pending()?.name==='TRAFFICZONE'&&{guide:zonePoints})};
+    return {selectedNode:moving?{...moving,...invertY(drag.p)}:focus?.type==='node'?target:undefined,
+      selectedEdge:drag?.type==='handle'&&activeEdge?{...activeEdge,control:invertY(drag.p)}:activeEdge};
   };
   callbacks.deleteSelection=removeFocus;
-  const before=callbacks.changed;
-  callbacks.changed=()=>{clearPath();refresh();before?.();};
-  const dispose=callbacks.dispose;
-  callbacks.dispose=()=>{dispose?.();clearPath();};
-  refresh();
 }

@@ -1,5 +1,25 @@
 # Changelog
 
+## V0.4.4
+
+- Gộp thao tác RFID và Action vào bảng tuyến. Thêm cột kỹ thuật tùy chọn, cảnh báo theo nhóm và mô phỏng theo hình học với Chạy, Tạm dừng, Dừng và tốc độ.
+- Dùng Canvas chung trên các trang bản đồ. Hỗ trợ toàn màn hình, cuộn bảng riêng và kéo chiều cao.
+- Theo đường LINE, POLYLINE và ARC qua các điểm kết nối. Chọn nhánh khi có nhiều đường và lưu lựa chọn trong từng bước. Bản nháp hỗ trợ Action chưa xác nhận.
+- Chọn Simulation, Real Read Only hoặc Real Read/Write riêng từng AGV. Kết nối IPv4 nội bộ qua routing, lưu hiệu lực ngay và dùng cùng luồng cho bàn thử lẫn nhà máy. Phiên PLC mất kết nối tiếp tục hiển thị nguồn thật và chất lượng Offline hoặc Stale.
+- Bổ sung PLC Monitor để đọc đơn lẻ hoặc liên tục, hiển thị Decimal/HEX, và ghi vùng D/R/M đã xác nhận. Quản lý Tag có quyền đọc/ghi, giá trị và chất lượng hiện tại. Bổ sung chẩn đoán TCP, SLMP và bộ đếm ghi.
+- Ghi tuyến từ PLC Preview qua vùng được xác nhận theo AGV, kiểm tra tín hiệu sẵn sàng nếu cấu hình, đọc lại và ghi lịch sử. Đọc D20/RFID/Action và tải về bản nháp sau xác nhận. D20 được thao tác riêng.
+- Gỡ trang, API và bộ phân công nhiệm vụ. Giữ bảng và dữ liệu lịch sử.
+- Chrome xác minh FX5U thật với D20 = 0, 48 word RFID và 48 word Action đều bằng 0. Ghi tuyến, đọc lại và tải vào nháp đã qua kiểm thử tích hợp với Mock PLC. Ghi thật chờ vùng nhớ và mapping được xác nhận.
+
+## V0.4.3
+
+- Launcher chờ tiến trình cũ dừng HTTP, WebSocket và PLC trước khi chạy phiên mới. Khóa PostgreSQL được nhả đúng phiên và có thời gian thử lại giới hạn.
+- Layout Designer hỗ trợ LINE liên tục theo mét, ORTHO và hướng bằng phím mũi tên, cung theo bán kính và góc, đo khoảng cách, bước lưới tùy chỉnh và độ dày layer.
+- Lệnh R tạo RFID UINT32 theo tọa độ hoặc khoảng cách dọc đoạn line. Danh mục bổ sung Excel XML và kiểm tra tham chiếu tuyến trước khi xóa.
+- Bỏ nhập PDF/DXF. Bản vẽ V0.4.2 giữ nguyên trên PostgreSQL và có thể xem hoặc tải lại theo phân quyền.
+- Thêm trang PLC Read/Write, kiểm tra TCP độc lập và lịch sử đồng bộ. API ghi giữ trạng thái khóa cho tới khi vùng staging, handshake và vùng thử được xác nhận.
+- FX5U thật trả End Code `0x0000` cho D20 và hai dải dữ liệu. D20 trả 10, hai dải 48 word trả 0. Phiên kiểm thử chỉ gửi lệnh đọc. Lần thử tiếp theo qua Website gặp timeout TCP khi Ethernet báo thiết bị chưa tiếp cận được.
+
 ## V0.4.2
 
 - Thêm thư viện bản đồ nền PDF/DXF theo nhà máy, lưu tệp gốc và metadata trên PostgreSQL. Hỗ trợ xem trước, chọn trang, xoay, hiệu chỉnh tỷ lệ, công bố, lưu trữ và tạo bản nháp từ phiên bản cũ.

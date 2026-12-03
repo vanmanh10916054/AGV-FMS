@@ -1,7 +1,9 @@
-import {factoryLock,transaction} from '../store.js';
+import {can,factoryLock,transaction} from '../store.js';
 import {HttpError,identifier,requireInput} from '../validate.js';
-import {connectionInput,isStandaloneReal,requireEndpoint,tagInput} from './config.js';
+import {connectionInput,decodeTag,requireEndpoint,tagInput} from './config.js';
 import {putConnection,putTag} from './store.js';
+import {memoryRequest} from './memory.js';
+import {auditEndpointChange} from './allowlist.js';
 
 const missing=message=>{throw new HttpError(404,message);};
 async function checkVehicle(client,factory,id) {
@@ -32,20 +34,23 @@ export function registerPlcApi(api,scope,db,service) {
     const {rows}=await db.query(`SELECT v.id,v.name,v.initial_node,c.config,c.updated_at
       FROM vehicles v LEFT JOIN plc_connections c ON c.factory_id=v.factory AND c.vehicle_id=v.id
       WHERE v.factory=$1 ORDER BY v.id`,[factory]);
-    res.json(rows.map(row=>({...row,approved:Boolean(row.config&&service.allows(row.config.host,row.config.port))})));
+    res.json(rows.map(row=>({...row,approved:Boolean(row.config&&service.allows(row.config.host,row.config.port,factory,row.id))})));
   }));
   api.put('/f/:f/plc/connections/:id',manager(async(req,res,factory)=>{
     const config=connectionInput(req.body);
-    requireEndpoint(service.allows,config);
+    if(service.readable(config)) requireEndpoint(service.allows,config);
     await transaction(db,async client=>{
       await factoryLock(client,factory);
       await checkVehicle(client,factory,req.params.id);
-      if(isStandaloneReal(config)) {
-        const {rowCount}=await client.query(`SELECT 1 FROM tasks WHERE factory=$1 AND
-          (status='simulated_assigned' AND assignment->>'vehicle'=$2 OR status='queued' AND vehicle=$2) LIMIT 1`,[factory,req.params.id]);
-        if(rowCount) throw new HttpError(409,'Hoàn tất hoặc hủy nhiệm vụ mô phỏng của AGV trước khi chuyển sang PLC thật.');
+      const {rows:[old]}=await client.query('SELECT config FROM plc_connections WHERE factory_id=$1 AND vehicle_id=$2',[factory,req.params.id]);
+      for(const key of ['writeRegions','handshakeAddress','handshakeValue']) {
+        if(req.body[key]===undefined&&old?.config?.[key]!==undefined) config[key]=old.config[key];
+        if(config[key]!== (old?.config?.[key]??(key==='handshakeValue'?0:''))&&!can(req.user,factory,'plc_write')) {
+          throw new HttpError(403,'Cần quyền ghi PLC để thay đổi vùng ghi và handshake.');
+        }
       }
       await putConnection(client,factory,req.params.id,config);
+      await auditEndpointChange(client,factory,req.params.id,req.user.username,old?.config,{...config,event:'connection'});
     });
     service.changed?.(factory,req.params.id);
     res.sendStatus(204);
@@ -54,9 +59,11 @@ export function registerPlcApi(api,scope,db,service) {
     await transaction(db,async client=>{
       await factoryLock(client,factory);
       await checkVehicle(client,factory,req.params.id);
-      await client.query('DELETE FROM plc_connections WHERE factory_id=$1 AND vehicle_id=$2',[factory,req.params.id]);
+      const {rows:[old]}=await client.query('DELETE FROM plc_connections WHERE factory_id=$1 AND vehicle_id=$2 RETURNING config',[factory,req.params.id]);
       // Prevent removal from reviving a legacy connection on older clients.
       await client.query('UPDATE vehicles SET plc=NULL WHERE factory=$1 AND id=$2',[factory,req.params.id]);
+      if(old) await auditEndpointChange(client,factory,req.params.id,req.user.username,old.config,
+        {event:'delete-connection',host:old.config.host,port:old.config.port,enabled:false});
     });
     service.changed?.(factory,req.params.id);
     res.sendStatus(204);
@@ -65,10 +72,65 @@ export function registerPlcApi(api,scope,db,service) {
     const {id}=req.params;
     const {rows:[row]}=await db.query('SELECT config FROM plc_connections WHERE factory_id=$1 AND vehicle_id=$2',[factory,id]);
     if(!row) missing('Cần lưu cấu hình kết nối trước khi thử.');
-    requireEndpoint(service.allows,row.config);
-    const tags=await readTags(db,factory,id);
-    res.json(await service.test(factory,id,row.config,tags,req.query.protocol==='tcp'));
+    requireEndpoint((host,port)=>service.allows(host,port,factory,id),row.config);
+    res.json(await service.test(factory,id,row.config,req.query.protocol==='tcp'));
   }));
+  api.post('/f/:f/plc/connections/:id/:operation',manager(async(req,res,factory)=>{
+    const {id,operation}=req.params;
+    if(!['connect','disconnect','reconnect'].includes(operation)) missing('Không tìm thấy thao tác kết nối.');
+    await transaction(db,async client=>{
+      await factoryLock(client,factory);
+      const {rows:[row]}=await client.query('SELECT config FROM plc_connections WHERE factory_id=$1 AND vehicle_id=$2',[factory,id]);
+      if(!row) missing('Cần lưu cấu hình kết nối trước.');
+      if(operation!=='disconnect') {
+        if(!service.readable(row.config)) throw new HttpError(409,'Cần chọn chế độ PLC thật phù hợp.');
+        requireEndpoint((host,port)=>service.allows(host,port,factory,id),row.config);
+      }
+      if(operation!=='reconnect'||!row.config.enabled)
+        await putConnection(client,factory,id,{...row.config,enabled:operation!=='disconnect'});
+      await auditEndpointChange(client,factory,id,req.user.username,row.config,
+        {...row.config,enabled:operation!=='disconnect',event:operation});
+    });
+    service.changed(factory,id);
+    res.sendStatus(204);
+  }));
+  api.post('/f/:f/plc/memory/:id/read',manager(async(req,res,factory)=>{
+    const {request,type,wordOrder,wordsPerValue}=memoryRequest(req.body);
+    const result=await service.memory(factory,req.params.id,{batches:[{request}]});
+    const words=result.entries[0].before;
+    if(words) {
+      result.values=Array.from({length:words.length/wordsPerValue},(_,index)=>{
+        const offset=index*wordsPerValue;
+        const raw=words.slice(offset,offset+wordsPerValue);
+        return {address:request.family+(request.address+offset).toString(['X','Y'].includes(request.family)?8:10),
+          value:decodeTag({type,wordOrder,scale:1,offset:0},request,words,offset),
+          hex:raw.map(value=>value.toString(16).toUpperCase().padStart(4,'0')).join(' ')};
+      });
+      result.value=result.values[0]?.value;
+    }
+    res.json(result);
+  }));
+  api.post('/f/:f/plc/memory/:id/write',scope('plc_write',async(req,res,factory)=>{
+    requireInput(req.body?.confirm===true,'Cần xác nhận thao tác ghi.');
+    res.json(await service.memory(factory,req.params.id,{
+      actor:req.user.username,write:true,batches:[memoryRequest(req.body,true)]
+    }));
+  }));
+  api.post('/f/:f/plc/tags/:id/:tag/write',scope('plc_write',async(req,res,factory)=>{
+    requireInput(req.body?.confirm===true,'Cần xác nhận thao tác ghi.');
+    const tag=(await readTags(db,factory,req.params.id)).find(item=>item.id===req.params.tag);
+    if(!tag?.enabled||tag.access!=='read-write') throw new HttpError(403,'Tag chưa được cấu hình cho phép ghi.');
+    const batch=memoryRequest({...tag,value:req.body.value},true);
+    res.json(await service.memory(factory,req.params.id,{actor:req.user.username,write:true,batches:[batch],
+      details:{tagId:tag.id}}));
+  }));
+  api.get('/f/:f/plc/memory-history',scope('plc_write',async(req,res,factory)=>{
+    const {rows}=await db.query(`SELECT id,vehicle,actor,changed_at AS "createdAt",current AS details
+      FROM plc_endpoint_audit WHERE factory=$1 AND current->>'event' IN ('dev-memory-write','memory-write')
+      ORDER BY id DESC LIMIT 100`,[factory]);
+    res.json(rows);
+  }));
+
   api.get('/f/:f/plc/tags/:id',manager(async(req,res,factory)=>{
     await checkVehicle(db,factory,req.params.id);
     res.json(await readTags(db,factory,req.params.id));

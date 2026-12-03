@@ -67,7 +67,7 @@ export async function loadPlc(db) {
       WHERE t.factory_id=v.factory AND t.vehicle_id=v.id),'[]') AS tags
     FROM vehicles v JOIN factories f ON f.code=v.factory
       LEFT JOIN plc_connections c ON c.factory_id=v.factory AND c.vehicle_id=v.id
-    WHERE f.mode='read-only' OR c.config @> '{"mode":"read-only","standalone":true}' ORDER BY v.factory,v.id`);
+    WHERE c.config->>'mode' IN ('read-only','read-write') ORDER BY v.factory,v.id`);
   const {rows:layouts}=await db.query(`SELECT l.factory,l.revision,l.body->'nodes' AS nodes,l.body->'edges' AS edges,
     COALESCE((SELECT jsonb_object_agg(r.uid::text,jsonb_build_object('x',r.x,'y',r.y,'id',r.id))
       FROM rfid_nodes r WHERE r.factory_id=l.factory AND r.active),'{}') AS rfids

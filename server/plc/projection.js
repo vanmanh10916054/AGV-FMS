@@ -1,6 +1,5 @@
 import {tagSample,staleAfter} from './polling.js';
 import {edgeId} from '../../web/cad/navigation.js';
-import {isStandaloneReal} from './config.js';
 
 export const keyFor=(factory,id)=>JSON.stringify([factory,id]);
 const isNumeric=value=>typeof value==='number'&&Number.isFinite(value);
@@ -36,13 +35,13 @@ export function plcVehicle(agent,layout,now=Date.now()) {
   if(!online) status='offline';
   else if(isOn(good('emergencyStop'))||isOn(good('overload'))||isOn(good('errorCode'))||fault||state===config.statusFault) status='fault';
   else if(isOn(good('charging'))||state===config.statusCharging) status='charging';
-  else if(state===config.statusRunning||(config.legacyRfid&&isNumeric(state)&&state!==0)) status='busy';
-  else if(state===config.statusIdle) status='idle';
+  else if(isOn(good('running'))||state===config.statusRunning||(config.legacyRfid&&isNumeric(state)&&state!==0)) status='busy';
+  else if(isOn(good('stopped'))||isOn(good('waiting'))||state===config.statusIdle) status='idle';
   const edges=layout?.edges??[];
   const routeIndex=Number.isInteger(code)&&code>=0?edges.findIndex(edge=>edge.plcCode===code&&edge.enabled!==false):-1;
   const route=edges[routeIndex];
   return {
-    id:row.id,factory:row.factory,name:row.name,source:'plc',online,status,standalone:isStandaloneReal(config),
+    id:row.id,factory:row.factory,name:row.name,source:'plc',online,status,plcMode:config?.mode,
     connectionQuality:online?(current?.quality==='STALE'?'stale':'online'):lastOK&&client?.connected?'stale':'offline',
     lastRfid:agent.lastRfid,
     mappedRfid:layout?.rfids?.[agent.mappedRfid?.uid]?agent.mappedRfid:undefined,

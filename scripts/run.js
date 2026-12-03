@@ -1,4 +1,4 @@
-﻿import {spawn} from 'node:child_process';
+import {spawn} from 'node:child_process';
 import {watch} from 'node:fs';
 import {join} from 'node:path';
 import {EnvironmentError,environment,loadEnvironment,root,server} from './env.js';
@@ -13,25 +13,47 @@ async function run() {
     if(RUN_INTEGRATION==='1') environment('test',['DATABASE_URL'],env);
   } else environment('app',[],env);
 
-  let child,exited,stopping=false,changing=false,timer,restartPending=false;
+  let current,stopping=false,changing=false,timer,restartPending=false;
   const watchers=[];
-  const launch=()=>{
-    const spawned=spawn(process.execPath,test?['--test',...forward]:['index.js',...forward],{
+  function closeWatchers() {
+    stopping=true;
+    clearTimeout(timer);
+    for(const watcher of watchers.splice(0)) watcher.close();
+  }
+  function launch() {
+    const child=spawn(process.execPath,test?['--test',...forward]:['index.js',...forward],{
       cwd:server,env,stdio:test?'inherit':['inherit','inherit','inherit','ipc']
     });
-    child=spawned;
-    exited=new Promise(resolve=>{
-      spawned.once('error',()=>{console.error('Không thể chạy Node.js.');resolve(1);});
-      spawned.once('exit',(code,signal)=>resolve(code??(signal==='SIGINT'?130:1)));
+    const exited=new Promise(resolve=>{
+      child.once('error',()=>console.error('Không thể chạy Node.js.'));
+      child.once('close',(code,signal)=>resolve(code??(signal==='SIGINT'?130:1)));
     });
-  };
-  function endChild() {
-    if(!child||child.exitCode!==null||child.signalCode!==null) return exited;
-    const target=child;
-    if(target.connected) target.send({type:'agv:shutdown'},()=>{});
-    else target.kill();
-    const forced=setTimeout(()=>target.kill(),8000);
-    return exited.finally(()=>clearTimeout(forced));
+    const instance={child,exited};
+    current=instance;
+    child.on('message',message=>{
+      const blocked=['agv:already-running','agv:startup-blocked'].includes(message?.type);
+      if(instance===current&&blocked) {
+        closeWatchers();
+        void exited.then(code=>{process.exitCode=code;});
+      }
+    });
+    return instance;
+  }
+  function endChild(instance=current) {
+    if(!instance) return;
+    const {child,exited}=instance;
+    if(child.exitCode!==null||child.signalCode!==null) return exited;
+    if(instance.shutdown) return instance.shutdown;
+    if(child.connected) child.send({type:'agv:shutdown'},()=>{});
+    else if(test) child.kill();
+    const forced=setTimeout(()=>{
+      if(child.exitCode===null&&child.signalCode===null) {
+        console.error('Node.js PID '+child.pid+' quá thời gian tắt. Đang kết thúc phiên cũ.');
+        child.kill();
+      }
+    },8500);
+    instance.shutdown=exited.finally(()=>clearTimeout(forced));
+    return instance.shutdown;
   }
   async function restart() {
     if(stopping) return;
@@ -51,20 +73,21 @@ async function run() {
   }
   async function stop() {
     if(stopping) return;
-    stopping=true;clearTimeout(timer);
-    for(const watcher of watchers) watcher.close();
+    closeWatchers();
     await endChild();
   }
-  for(const signal of ['SIGINT','SIGTERM']) process.on(signal,()=>void stop());
-  launch();
+  for(const signal of ['SIGINT','SIGTERM',...(process.platform==='win32'?['SIGBREAK','SIGHUP']:[])]) {
+    process.on(signal,()=>void stop());
+  }
+  const first=launch();
   if(!dev) {
-    process.exitCode=await exited;
+    process.exitCode=await first.exited;
     return;
   }
   for(const directory of ['server','web','scripts']) {
     const watcher=watch(join(root,directory),{recursive:true},(_event,name)=>{
       if(!name||/(^|[\\/])node_modules[\\/]/.test(name)) return;
-      if(directory==='web'&&!/^(?:geometry\.js|plc-model\.js|cad[\\/](?:model|navigation)\.js|programming[\\/](?:model|validation|encoder)\.js)$/.test(name)) return;
+      if(directory==='web'&&!/^(?:geometry\.js|plc-model\.js|cad[\\/](?:model|navigation|edit)\.js|programming[\\/](?:model|validation|encoder|route-geometry)\.js)$/.test(name)) return;
       if(/\.(?:js|json)$/.test(name)&&!/\.test\.js$/.test(name)) schedule();
     });
     watcher.on('error',()=>console.error('Không thể theo dõi thư mục '+directory+'.'));

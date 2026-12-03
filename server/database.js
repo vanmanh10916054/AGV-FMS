@@ -1,38 +1,90 @@
 import {readFileSync} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 import pg from 'pg';
+import {isIP} from 'node:net';
 import {migrate} from './store.js';
 import {migrateCad} from './cad-store.js';
 import {migratePlc} from './plc/store.js';
+import {migratePlcAllowlist} from './plc/allowlist.js';
 import {migrateProgramming} from './programming/store.js';
 import {migrateRoutes} from './programming/routes-store.js';
 import {migrateActivity} from './programming/activity.js';
 import {migrateDrawings} from './drawings.js';
 
 export const legacy=JSON.parse(readFileSync(new URL('./plc.json',import.meta.url),'utf8'));
-export const openDatabase=(connectionString)=>new pg.Pool({connectionString,connectionTimeoutMillis:5000});
-export async function lockDatabase(db,{retryMs=0,signal}={}) {
-  const lease=await db.connect();
+export const openDatabase=(connectionString,options={})=>new pg.Pool({connectionString,connectionTimeoutMillis:5000,...options});
+const schemaLock=24628;
+export function listenerUrl({address,port}) {
+  const host=address==='0.0.0.0'?'127.0.0.1':address==='::'?'::1':address;
+  return 'http://'+(isIP(host)===6?'['+host+']':host)+':'+port;
+}
+
+async function schemaOwner(client,key) {
+  const {rows:[owner]}=await client.query(`SELECT l.pid AS "pgPid",a.application_name AS name
+    FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid=l.pid
+    WHERE l.locktype='advisory' AND l.granted AND l.objsubid=2 AND l.classid=$1::oid
+    AND l.objid=(($2::bigint+4294967296)%4294967296)::oid
+    AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database())`,[schemaLock,key]);
+  if(!owner) return;
+  const label=/^agv:([sm]):([1-9]\d*)(?:\|([0-9a-fA-F.:]+)\|([1-9]\d{0,4}))?$/.exec(owner.name??'');
+  const pid=label&&Number(label[2]);
+  const url=label?.[1]==='s'&&isIP(label[3]??'')&&Number(label[4])<=65535?
+    listenerUrl({address:label[3],port:Number(label[4])}):null;
+  return {pgPid:owner.pgPid,kind:label?.[1]==='m'?'migration':label?'server':null,pid,url};
+}
+
+export async function lockDatabase(db,{retryMs=0,signal,role='migration',onLost=()=>{}}={}) {
+  signal?.throwIfAborted();
+  const client=await db.connect();
+  const handleError=error=>onLost(error);
+  client.on('error',handleError);
+  let key,locked=false;
   try {
+    const result=await client.query('SELECT hashtext(current_schema()) AS key');
+    key=result.rows[0].key;
     const deadline=Date.now()+retryMs;
-    do {
+    let owner;
+    for(;;) {
       signal?.throwIfAborted();
-      const {rows:[lock]}=await lease.query('SELECT pg_try_advisory_lock(24628, hashtext(current_schema())) AS acquired');
-      if(lock.acquired) return lease;
-      if(Date.now()>=deadline) break;
+      const {rows:[result]}=await client.query('SELECT pg_try_advisory_lock($1::int,$2::int) AS acquired',[schemaLock,key]);
+      if(result.acquired) {
+        locked=true;
+        const lease={client,key,handleError};
+        await publishDatabaseOwner(lease,role);
+        signal?.throwIfAborted();
+        return lease;
+      }
+      owner=await schemaOwner(client,key);
+      if(owner?.url||Date.now()>=deadline) break;
       await delay(Math.min(200,deadline-Date.now()),undefined,{signal});
-    } while(Date.now()<=deadline);
-    throw Object.assign(Error('Schema đang do một tiến trình AGV FMS sử dụng. Dừng phiên đó trước khi chạy lại.'),{code:'AGV_SCHEMA_IN_USE'});
+    }
+    const message=owner?.url?'AGV FMS đang chạy · PID '+owner.pid+' · '+owner.url+' · PostgreSQL PID '+owner.pgPid:
+      'Schema đang được sử dụng'+(owner?.kind==='migration'?' bởi migration AGV FMS':'')+
+      (owner?.pid?' · PID '+owner.pid:'')+(owner?.pgPid?' · PostgreSQL PID '+owner.pgPid:'')+
+      '. Chờ phiên giữ khóa hoàn tất rồi chạy lại.';
+    throw Object.assign(Error(message),{code:'AGV_SCHEMA_IN_USE',owner});
   } catch(error) {
-    lease.release(true);
+    if(locked) await unlockDatabase({client,key,handleError}).catch(()=>{});
+    else {client.release(true);client.off('error',handleError);}
     throw error;
   }
 }
+
+export async function publishDatabaseOwner({client},role,address) {
+  const connection=address&&isIP(address.address)?'|'+address.address+'|'+address.port:'';
+  await client.query("SELECT set_config('application_name',$1,false)",['agv:'+(role==='server'?'s':'m')+':'+process.pid+connection]);
+}
+
 export async function unlockDatabase(lease) {
+  if(!lease||lease.released) return;
+  lease.released=true;
+  const {client,key,handleError}=lease;
   try {
-    await lease.query('SELECT pg_advisory_unlock(24628, hashtext(current_schema()))');
+    const {rows:[result]}=await client.query('SELECT pg_advisory_unlock($1::int,$2::int) AS released',[schemaLock,key]);
+    if(!result.released) throw Object.assign(Error('Phiên PostgreSQL không còn giữ khóa schema.'),{code:'AGV_LOCK_LOST'});
   } finally {
-    lease.release(true);
+    client.release(true);
+    client.off('error',handleError);
   }
 }
 export async function migrateDatabase(db,password) {
@@ -40,6 +92,7 @@ export async function migrateDatabase(db,password) {
   await migrate(db,legacy,password);
   await migrateCad(db);
   await migratePlc(db);
+  await migratePlcAllowlist(db);
   await migrateProgramming(db);
   await migrateRoutes(db);
   await migrateActivity(db);

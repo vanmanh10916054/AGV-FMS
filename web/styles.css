@@ -106,8 +106,14 @@ td button { min-height:27px; font-size:12px; padding:3px 7px; }
 .trend-grid { stroke:#263950; fill:none; }
 .trend-line { stroke:var(--accent); stroke-width:2; vector-effect:non-scaling-stroke; fill:none; }
 .trend-dot { fill:var(--accent); }
-.program-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(230px,310px); gap:13px; align-items:start; }
-.program-route-grid { display:grid; grid-template-columns:minmax(125px,190px) minmax(0,1fr) minmax(145px,220px); gap:10px; align-items:start; }
+.program-grid { display:grid; grid-template-columns:minmax(0,1fr); gap:13px; align-items:start; }
+.program-route-grid { display:grid; grid-template-columns:auto minmax(0,1fr); gap:10px; align-items:start; }
+.route-catalog { width:160px; max-height:75vh; overflow:auto; padding:10px; }
+.route-catalog:not([open]) { width:auto; }
+.route-editor { padding:10px; }
+.route-editor summary,.route-catalog summary { cursor:pointer; font-weight:600; }
+#route-steps { max-height:58vh; overflow:auto; }
+.dashboard-grid:has(.map-shell) { grid-template-columns:minmax(0,1fr); }
 .program-route-list { display:grid; gap:3px; padding:4px; }
 .program-route-list button { display:grid; text-align:left; gap:2px; min-width:0; }
 .program-route-list button[aria-current=true] { border-color:var(--accent); color:var(--accent); }
@@ -116,7 +122,10 @@ td button { min-height:27px; font-size:12px; padding:3px 7px; }
 .route-checks { padding:0 15px 8px 30px; margin-top:0; }
 .route-row-selected { background:#143440; }
 .route-row-invalid { box-shadow:inset 3px 0 var(--red); }
-.program-stage { min-height:440px; height:55vh; }
+.program-stage { min-height:600px; height:75vh; resize:vertical; overflow:hidden; }
+.map-shell { min-width:0; }
+.map-expanded { position:fixed; inset:0; z-index:100; display:grid; grid-template-rows:auto minmax(0,1fr); background:#101b28; }
+.map-expanded .program-stage { height:100%; min-height:0; resize:none; }
 .program-map-toolbar,.program-actions { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
 .program-map-toolbar { padding:8px; border-bottom:1px solid var(--stroke); }
 .program-map-toolbar label,.program-layers label { display:inline-flex; gap:4px; align-items:center; }
@@ -128,6 +137,7 @@ td button { min-height:27px; font-size:12px; padding:3px 7px; }
 .program-fields { width:100%; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
 .program-fields .program-actions { grid-column:1 / -1; }
 @media(max-width:1000px) { .program-route-grid { grid-template-columns:1fr; } }
+@media(max-width:800px) { .program-stage { min-height:350px;height:70dvh; } }
 @media(max-width:850px) { .program-grid { grid-template-columns:1fr; } }
 .form-grid { display:flex; align-items:end; flex-wrap:wrap; gap:11px; }
 .form-grid label,.login-card label { display:grid; gap:5px; color:#b1c1d4; font-size:12px; }

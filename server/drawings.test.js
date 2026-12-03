@@ -45,7 +45,7 @@ test('two-point calibration preserves the world anchor and converts units',()=>{
   assert.deepEqual(transform.project({x:110,y:20}),{x:2060,y:80});
 });
 
-test('twenty-four PDF-only RFID steps retain UINT32 and warn about route geometry',()=>{
+test('twenty-four PDF-only RFID steps retain UINT32 and block unverified geometry',()=>{
   const first={id:'a',factory:'QA',uid:4294967295,x:0,y:15,active:true};
   const second={id:'b',factory:'QA',uid:0,x:50,y:25,active:true};
   const cards=[first,second];
@@ -54,10 +54,10 @@ test('twenty-four PDF-only RFID steps retain UINT32 and warn about route geometr
   const mapping={selectorDevice:'D20',wordOrder:'low-high',actionType:'UINT16',unused:'preserve',termination:'manual'};
   const layout={nodes:[],edges:[]};
   const pdf=validateRoute(route,layout,1,cards,mapping,{kind:'pdf'});
-  assert.equal(pdf.canPublish,true);
+  assert.equal(pdf.canPublish,false);
   assert.equal(pdf.steps[0].uid,4294967295);
   assert.equal(pdf.paths.length,0);
-  assert.equal(pdf.illustrations.length,23);
-  assert.ok(pdf.issues.every(item=>item.severity==='warning'));
+  assert.equal(pdf.issues.filter(item=>item.code==='path').length,23);
+  assert.equal(pdf.canSimulate,false);
   assert.equal(validateRoute(route,layout,1,cards,mapping,{kind:'dxf'}).canPublish,false);
 });

@@ -7,11 +7,12 @@ export const signals={
   activeRoute:['Số tuyến đang thực hiện',200],activeStep:['Bước PLC xác nhận',200],activeAction:['Action PLC báo',200],
   leftMotor:['Tốc độ động cơ trái',500],rightMotor:['Tốc độ động cơ phải',500],lineSensor:['Cảm biến dò line',500],
   pidError:['Sai số PID',500],pidOutput:['Đầu ra PID',500],
-  voltage:['Điện áp pin',1000],current:['Dòng điện pin',1000],soc:['Mức pin SOC',2000],custom:['Thông số khác',5000]
+  speed:['Tốc độ AGV',500],running:['Đang chạy',200],stopped:['Đang dừng',200],waiting:['Đang chờ',200],
+  motorState:['Trạng thái động cơ',500],voltage:['Điện áp pin',1000],current:['Dòng điện pin',1000],soc:['Mức pin SOC',2000],custom:['Thông số khác',5000]
 };
 export const dataTypes=['BOOL','INT16','UINT16','INT32','UINT32','FLOAT32'];
 export const connectionDefaults={
-  host:'',port:5000,network:0,pc:255,moduleIo:1023,station:0,monitoringTimer:16,pollInterval:200,
-  connectTimeout:3000,readTimeout:1500,heartbeatTimeout:5000,mode:'read-only',enabled:false,standalone:false,
+  host:'',port:5000,network:0,pc:255,moduleIo:1023,station:0,monitoringTimer:16,pollInterval:1000,
+  connectTimeout:3000,readTimeout:1500,heartbeatTimeout:5000,mode:'read-only',enabled:false,writeRegions:'',handshakeAddress:'',handshakeValue:0,
   statusIdle:0,statusRunning:1,statusCharging:2,statusFault:3
 };

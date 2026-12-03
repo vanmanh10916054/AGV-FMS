@@ -1,13 +1,13 @@
 import {escape as e,option,panel,table,badge} from '../ui.js';
 import {navTypes} from '../cad/navigation.js';
 import {makeDrawing} from '../cad/model.js';
-import {actions,encodeCsv,formatUID,parseCsv,parseUID} from './model.js';
+import {actions,encodeCsv,formatUID,nextCardNumber,parseCsv,parseUID} from './model.js';
 import {mountProgrammingMap} from './map.js';
 import {unitRatio} from '../cad/model.js';
 import {closestStraight} from '../cad/rfid-placement.js';
 import {linearStation} from '../cad/edit.js';
 
-const columns=['id','cardNumber','name','uid','x','y','heading','layer','type','notes','active'];
+const columns=['id','factory','layoutId','cardNumber','name','uid','x','y','heading','layer','type','notes','active'];
 const xmlText=value=>e(value??'');
 function spreadsheet(cards) {
   const row=values=>'<Row>'+values.map(value=>'<Cell><Data ss:Type="String">'+xmlText(value)+'</Data></Cell>').join('')+'</Row>';
@@ -85,9 +85,9 @@ export function mountRfidPage(host,ctx) {
     onPoint:edit?p=>{
       if(!q('#rfid-place').checked) return;
       record();choose(undefined,false,true);dirty=true;
-      const coords=display(p);
-      form.elements.x.value=coords.x;form.elements.y.value=coords.y;
       station=closestStraight(model,{x:p.x,y:-p.y},15/map.scale());
+      const coords=display(station?{x:station.placed.x,y:-station.placed.y}:p);
+      form.elements.x.value=coords.x;form.elements.y.value=coords.y;
       if(station) form.elements.station.max=Math.hypot(station.a.x-station.b.x,station.a.y-station.b.y)*meters();
       q('#rfid-station-field').hidden=!station;
       form.elements.uid.focus();
@@ -105,7 +105,7 @@ export function mountRfidPage(host,ctx) {
     form.reset();
     if(place) place.checked=continuous;
     station=undefined;q('#rfid-station-field').hidden=true;
-    const number=Math.max(0,...cards.map(card=>card.cardNumber))+1;
+    const number=nextCardNumber(cards);
     const values=card??{cardNumber:number,name:'R'+number,uid:'',x:0,y:0,
       heading:0,layer:'RFID',type:'rfid',notes:'',active:true};
     apply({...values,...display(values)});
@@ -152,7 +152,7 @@ export function mountRfidPage(host,ctx) {
     q('#rfid-new').onclick=()=>choose();
     q('#rfid-copy').onclick=()=>{
       const values=fields();record();choose(undefined,false,true);
-      apply({...values,active:true,uid:'',cardNumber:Math.max(0,...cards.map(card=>card.cardNumber))+1});
+      apply({...values,active:true,uid:'',cardNumber:nextCardNumber(cards)});
       dirty=true;form.elements.uid.focus();
     };
     for(const action of ['undo','redo']) q('#rfid-'+action).onclick=()=>{

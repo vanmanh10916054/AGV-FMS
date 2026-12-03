@@ -48,6 +48,12 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
       if(drop) return;
       const address = bytes.readUIntLE(15,3);
       const count = bytes.readUInt16LE(19);
+      if(command===0x1401) {
+        assert.equal(bytes.readUInt16LE(13),0);
+        for(let i=0;i<count;i++) memory.set(address+i,bytes.readUInt16LE(21+i*2));
+        const ack=Buffer.alloc(11);ack.writeUInt16LE(0xd0);bytes.copy(ack,2,2,7);ack.writeUInt16LE(2,7);
+        socket.write(ack);return;
+      }
       const response = Buffer.alloc(11 + count * 2);
       response.writeUInt16LE(0xd0,0);
       bytes.copy(response,2,2,7);
@@ -87,7 +93,7 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
 
   child = spawn(process.execPath,['index.js'],{stdio:['ignore','pipe','pipe'],env:{...process.env,
     DATABASE_URL:url.href,JWT_SECRET:randomBytes(48).toString('hex'),ADMIN_PASSWORD:'unused-bootstrap-password',
-    HOST:'127.0.0.1',PORT:'0',LOG_LEVEL:'info',PLC_MODE:'read-only',
+    HOST:'127.0.0.1',PORT:'0',LOG_LEVEL:'info',PLC_MODE:'read-only',PLC_DEVELOPMENT_MODE:'false',
     PLC_ALLOWED_ENDPOINTS:'127.0.0.1:'+fake.address().port,PLC_HISTORY_INTERVAL_MS:'1000'}});
   let stdout = '', stderr = '';
   child.stdout.on('data',chunk => {stdout += chunk;});
@@ -97,6 +103,18 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
     return /listening on port (\d+)/.exec(stdout)?.[1];
   });
   const root = 'http://127.0.0.1:' + port;
+  const duplicate=spawn(process.execPath,['index.js'],{env:{...process.env,
+    DATABASE_URL:url.href,JWT_SECRET:randomBytes(48).toString('hex'),ADMIN_PASSWORD:'unused-bootstrap-password',
+    HOST:'127.0.0.1',PORT:'0',PLC_DEVELOPMENT_MODE:'false'},stdio:['ignore','pipe','pipe']});
+  let duplicateOutput='';
+  duplicate.stdout.on('data',chunk=>{duplicateOutput+=chunk;});
+  duplicate.stderr.on('data',chunk=>{duplicateOutput+=chunk;});
+  try {
+    const [code]=await once(duplicate,'close');
+    assert.equal(code,0,duplicateOutput);
+    assert.ok(duplicateOutput.includes('PID '+child.pid+' · '+root),duplicateOutput);
+    assert.match(duplicateOutput,/PostgreSQL PID \d+/);
+  } finally {if(duplicate.exitCode===null) duplicate.kill();}
   async function api(path, status, token, method = 'GET', body, extra) {
     const res = await fetch(root+'/api'+path,{
       method,headers:{...(token && {Authorization:'Bearer '+token}),...(body !== undefined && {'Content-Type':'application/json'}),...extra},
@@ -111,7 +129,8 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
   const engineer = await login('legacy');
   const saved = await api('/f/NM1/state',200,admin);
   assert.deepEqual(saved.layout,layout);
-  assert.equal(saved.tasks[0].assignment.vehicle,'NM1-AGV-1');
+  assert.equal(saved.tasks,undefined);
+  assert.equal((await db.query("SELECT assignment FROM tasks WHERE factory='NM1'")).rows[0].assignment.vehicle,'NM1-AGV-1');
   assert.deepEqual((await api('/me',200,engineer)).access.NM1,['engineer','operator']);
   assert.equal((await api('/factories',200,admin)).length,5);
   await api('/factories',201,admin,'POST',{code:'QA41',name:'Route tests'});
@@ -172,8 +191,7 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
   assert.equal((await api(qa+'/rfids',200,admin)).length,3);
   assert.equal((await api(path41,200,admin)).steps.length,3);
   await api(path41+'/write',403,engineer,'POST');
-  await api(path41+'/write',423,admin,'POST');
-  assert.ok((await api(qa+'/programming/sync-history',200,admin)).some(row=>row.event==='PLC_WRITE_BLOCKED'));
+  await api(path41+'/write',400,admin,'POST');
   await api(qa+'/activity/maintenance',204,admin,'POST',{title:'Fixture kiểm tra',dueDate:'2026-01-01'});
   assert.equal((await api(qa+'/activity/kpi',200,admin)).due,1);
   const [maintenance]=await api(qa+'/activity/maintenance',200,admin);
@@ -186,12 +204,12 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
   const mixed = await login('mixed');
   const localAdmin = await login('local-admin');
   await api('/f/NM1/layout',403,mixed,'PUT',layout);
-  await api('/f/NM1/tasks',403,mixed,'POST',{target:'P2'});
+  await api('/f/NM1/tasks',404,mixed,'POST',{target:'P2'});
   await api('/f/NM3/layout',403,mixed,'PUT',layout);
   await api('/f/NM9/state',403,mixed);
   await api('/f/NM10/layout',204,mixed,'PUT',layout,{'If-Match':'"0"'});
   await api('/f/NM10/layout',409,mixed,'PUT',layout,{'If-Match':'"0"'});
-  await api('/f/NM10/tasks',403,mixed,'POST',{target:'P2'});
+  await api('/f/NM10/tasks',404,mixed,'POST',{target:'P2'});
   await api('/factories',403,localAdmin,'POST',{code:'NO',name:'Denied'});
   await api('/f/NM1/users/mixed',403,localAdmin,'PUT',{roles:['admin']});
   await api('/f/NM1/users/local-admin',403,localAdmin,'PUT',{roles:['viewer']});
@@ -261,17 +279,8 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
   assert.equal((await scoped.closed)[0],1008);
   await api('/f/NM1/state',403,mixed);
 
-  await api('/f/NM1/tasks',201,engineer,'POST',{target:'P4',kind:'charge',vehicle:'NM1-AGV-3'});
-  const cycle = () => {
-    assert.equal(stderr,'','Runtime reported an error');
-    return api('/f/NM1/state',200,admin);
-  };
-  const busy = await until(async () => (await cycle()).vehicles.find(vehicle => vehicle.motion));
-  assert.equal(busy.motion.end.id,'P4');
-  assert.ok(busy.motion.segments[0].control);
-  assert.ok((await cycle()).traffic.reserved.includes('P4'));
-  await until(async () => (await cycle()).vehicles.some(vehicle => vehicle.status === 'charging'));
-  assert.equal((await cycle()).tasks[0].status,'simulated_done');
+  await api('/f/NM1/tasks',404,engineer,'POST',{target:'P4'});
+  assert.equal((await db.query("SELECT count(*)::int AS total FROM tasks WHERE factory='NM1'")).rows[0].total,1);
 
   const portPlc = fake.address().port;
   const plc = {host:'127.0.0.1',port:portPlc,battery:9000,rfid:9001,status:9002};
@@ -282,7 +291,16 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
   await api('/f/NM10/plc/connections',403,mixed);
   await api('/f/NM1/plc/connections',403,plcEngineer);
   await api('/f/NM10/plc/connections/FX5U-1',403,plcEngineer,'PUT',{host:'127.0.0.1',port:portPlc===65535?65534:portPlc+1});
-  assert.equal((await api('/f/NM10/plc/connections/FX5U-1/test',200,plcEngineer,'POST')).ok,true);
+  await api('/f/NM10/plc/allowlist/FX5U-1',404,admin,'PUT',{});
+  await api('/f/NM10/plc/connections/FX5U-1',403,plcEngineer,'PUT',
+    {host:'127.0.0.1',port:portPlc,mode:'read-write',writeRegions:'D20'});
+  await api('/f/NM10/plc/connections/FX5U-1',403,admin,'PUT',{host:'8.8.8.8',port:portPlc});
+  assert.equal((await api('/f/NM10/plc/connections/FX5U-1/test?protocol=tcp',200,plcEngineer,'POST')).ok,true);
+  await until(async()=>{
+    const res=await fetch(root+'/api/f/NM10/plc/connections/FX5U-1/test',{method:'POST',headers:{Authorization:'Bearer '+plcEngineer}});
+    if(res.status===429) return false;
+    return res.ok&&(await res.json()).ok;
+  });
   await api('/f/NM10/plc/connections/FX5U-1/write',404,plcEngineer,'POST',{address:'D9000',value:77});
   const tags=await api('/f/NM10/plc/tags/FX5U-1',200,plcEngineer);
   assert.deepEqual(tags.map(tag=>tag.signal),['rfid','soc','status']);
@@ -310,7 +328,7 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
   });
   assert.equal(history[0].value,85);
   assert.ok(frames.length && frames.every(command => command === 0x0401));
-  await api('/f/NM10/tasks',409,admin,'POST',{target:'P2'});
+  await api('/f/NM10/tasks',404,admin,'POST',{target:'P2'});
   battery = 101;
   const alarms = () => api('/f/NM10/plc/alarms',200,admin);
   const alarm = await until(async () => (await alarms()).find(item => item.code === 'PLC_DATA'));
@@ -328,7 +346,7 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
   await until(async()=>(await alarms()).find(item=>item.id===timeout.id&&item.ended_at));
   await api(qa+'/vehicles',201,admin,'POST',{id:'SIM-CONTROL',name:'Simulation control'});
   await api(qa+'/vehicles',201,admin,'POST',{id:'FX5U-HIGH',name:'Mock UINT32'});
-  await api(qa+'/plc/connections/FX5U-HIGH',204,admin,'PUT',{host:'127.0.0.1',port:portPlc,enabled:true,standalone:true});
+  await api(qa+'/plc/connections/FX5U-HIGH',204,admin,'PUT',{host:'127.0.0.1',port:portPlc,enabled:true});
   for(const [signal,address,type] of [
     ['rfid','D100','UINT32'],['routeSelector','D20','UINT16'],['activeGroup','D120','UINT16'],
     ['activeRoute','D121','UINT16'],['activeStep','D122','UINT16'],['activeAction','D123','UINT16']
@@ -346,7 +364,7 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
   });
   assert.equal(mixedFleet.mode,'simulation');
   assert.ok(mixedFleet.vehicles.some(vehicle=>vehicle.source==='simulation'));
-  await api(qa+'/tasks',400,admin,'POST',{target:'B41',vehicle:'FX5U-HIGH'});
+  await api(qa+'/tasks',404,admin,'POST',{target:'B41',vehicle:'FX5U-HIGH'});
   const readback=await until(async()=>{
     const res=await fetch(root+'/api'+path41+'/preview',{method:'POST',headers:{
       Authorization:'Bearer '+admin,'Content-Type':'application/json'},body:JSON.stringify({vehicle:'FX5U-HIGH'})});
@@ -365,6 +383,37 @@ test('Legacy migration, CAD version permissions, HTTP/WS simulation and read-onl
   const recovered=await until(async()=>(await api(qa+'/plc/diagnostics',200,admin)).vehicles
     .find(vehicle=>vehicle.id==='FX5U-HIGH'&&vehicle.quality==='online'&&vehicle.reconnects>0));
   assert.ok(recovered.successfulReads>0 && recovered.failedReads>0 && recovered.timeouts>0);
+  await api(qa+'/plc/connections/FX5U-HIGH/disconnect',204,admin,'POST');
+  const disconnected=(await api(qa+'/state',200,admin)).vehicles.find(row=>row.id==='FX5U-HIGH');
+  assert.equal(disconnected?.online,false);
+  assert.equal(disconnected?.source,'plc');
+  const draftOnly=catalog.routes.find(item=>item.group==='route'&&item.number===2);
+  const pending=await api(qa+'/programming/route/'+draftOnly.id,200,admin,'PUT',{...draftOnly,layoutVersion:1,
+    steps:[{rfidId:tagA.id,action:null}]});
+  assert.equal(pending.route.steps[0].action,null);
+  assert.equal(pending.validation.canPublish,false);
   assert.ok(frames.every(command=>command===0x0401));
+  await api('/f/NM10/plc/connections/FX5U-1/disconnect',204,admin,'POST');
+  await api(qa+'/plc/connections/FX5U-HIGH',204,admin,'PUT',
+    {host:'127.0.0.1',port:portPlc,mode:'read-write',enabled:true,writeRegions:'D1002-D1049,D1052-D1099'});
+  const reqPlc=async(path,body)=>until(async()=>{
+    const res=await fetch(root+'/api'+path,{method:'POST',headers:{Authorization:'Bearer '+admin,
+      'Content-Type':'application/json'},body:JSON.stringify(body)});
+    if(res.status===429) return false;
+    assert.equal(res.status,200,await res.clone().text());
+    return res.json();
+  });
+  const target='FX5U-HIGH';
+  const plan=await api(path41+'/preview',200,admin,'POST',{});
+  const written=await reqPlc(path41+'/write',{vehicle:target,confirm:true,previewKey:plan.writePlan.key,revision:plan.writePlan.revision});
+  assert.equal(written.status,'verified');
+  assert.equal(memory.get(20),1);
+  const fresh=await reqPlc(path41+'/preview',{vehicle:target});
+  assert.equal(fresh.rows[2].plcRfid,4294967295);
+  assert.equal(fresh.rows[2].status,'Match');
+  const imported=await reqPlc(path41+'/import-plc',{vehicle:target,confirm:true,readKey:fresh.readKey,revision:fresh.revision,count:3});
+  assert.equal(imported.steps[2].uid,4294967295);
+  assert.equal(imported.status,'draft');
+  assert.equal((await api(qa+'/plc/memory-history',200,admin))[0].details.status,'verified');
   assert.equal(stderr,'');
 });

@@ -22,7 +22,7 @@ export function parseRfid(input) {
 
 const fields=`id::text,factory_id AS factory,card_number AS "cardNumber",name,uid,x,y,heading,layer,type,notes,active,
   node_id AS "nodeId",updated_at AS "updatedAt"`;
-const dto=row=>row?{...row,uid:Number(row.uid)}:row;
+const dto=row=>row?{...row,layoutId:row.factory,uid:Number(row.uid)}:row;
 export async function allRfids(db,factory) {
   const {rows}=await db.query('SELECT '+fields+' FROM rfid_nodes WHERE factory_id=$1 ORDER BY card_number',[factory]);
   return rows.map(dto);

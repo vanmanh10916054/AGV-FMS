@@ -7,7 +7,6 @@ import {decodeTag,endpointPolicy,tagAddress,tagInput} from './plc/config.js';
 import {connectionInput} from './plc/config.js';
 import {buildBatches,prepareTags,tagSample} from './plc/polling.js';
 import {createPlcService} from './plc/service.js';
-import {choose} from './routing.js';
 import {plcVehicle} from './plc/projection.js';
 import {alarmConditions} from './plc/journal.js';
 
@@ -85,7 +84,6 @@ test('Concurrent scheduler continues with two timed-out PLCs and recovers a stal
   await until(()=>first()?.online===false);
   assert.equal(first().telemetry[0].quality,'STALE');
   assert.equal(first().node,'P1');
-  assert.equal(choose({nodes:[{id:'P1',x:0,y:0}],edges:[]},[first()],'P1'),null);
   mocks[0].setWord('D',100,99);healthy=true;
   await until(()=>first()?.online&&first().positionUnknown);
   assert.equal(first().node,'P1');

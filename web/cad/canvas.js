@@ -227,6 +227,9 @@ export function createCanvas(host,model,update) {
       const p=screen(s.route.target);
       over.strokeStyle='#ffe082';over.lineWidth=2;over.beginPath();over.arc(p.x,p.y,9,0,TAU);over.stroke();
     }
+    for(const candidate of s.candidatePaths??[]) {
+      over.save();over.setLineDash([5,5]);stroke(over,candidate,'#77a9c1',2);over.restore();
+    }
     for(const path of s.programPaths??[]) {
       stroke(over,path,'#f9c768',3);
       if(path.length>1) {
@@ -267,6 +270,13 @@ export function createCanvas(host,model,update) {
       over.beginPath();over.arc(p.x,p.y,10,0,TAU);
       over.fillStyle=vehicle.stale?'#687888':'#12c6ad';over.fill();
       over.strokeStyle='#102432';over.lineWidth=2;over.stroke();
+      if(Number.isFinite(vehicle.heading)) {
+        const d=-vehicle.heading*Math.PI/180,x=p.x+24*Math.cos(d),y=p.y+24*Math.sin(d);
+        over.strokeStyle='#bdfcf4';over.beginPath();
+        over.moveTo(p.x+10*Math.cos(d),p.y+10*Math.sin(d));over.lineTo(x,y);
+        over.lineTo(x-7*Math.cos(d-.5),y-7*Math.sin(d-.5));
+        over.moveTo(x,y);over.lineTo(x-7*Math.cos(d+.5),y-7*Math.sin(d+.5));over.stroke();
+      }
       over.font='12px Consolas, monospace';over.lineWidth=3;
       over.strokeText(vehicle.label,p.x+13,p.y+14);over.fillStyle='#e4ffff';
       over.fillText(vehicle.label,p.x+13,p.y+14);

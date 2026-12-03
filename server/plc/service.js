@@ -1,6 +1,8 @@
+import {networkInterfaces} from 'node:os';
+import {isIPv4} from 'node:net';
 import {SlmpClient} from '../slmp.js';
 import {createConnection} from 'node:net';
-import {endpointPolicy,routing,tagAddress,decodeTag} from './config.js';
+import {endpointPolicy,routing,decodeTag,tagInput,isReal} from './config.js';
 import {HttpError} from '../validate.js';
 import {advance,buildBatches,prepareTags} from './polling.js';
 import {keyFor,plcVehicle} from './projection.js';
@@ -8,24 +10,32 @@ import {loadPlc} from './store.js';
 import {createJournal} from './journal.js';
 import {loadPrograms,projectRoute} from '../programming/monitor.js';
 import {RFID_START,ACTION_START} from '../../web/programming/encoder.js';
+import {privateEndpoint,memoryRequest,writeRanges} from './memory.js';
 import {validUID} from '../../web/programming/model.js';
 
 const limit=(value,low,high,fallback)=>Number.isInteger(Number(value))&&String(value).length?
   Math.max(low,Math.min(high,Number(value))):fallback;
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const nowMs=()=>Date.now();
-function statusFor(agent,allows) {
+function statusFor(agent,allows,readable) {
   const config=agent.config;
   if(!config) return 'unconfigured';
   if(!config.enabled) return 'disabled';
-  if(config.mode!=='read-only') return 'simulation';
-  if(!allows(config.host,config.port)) return 'disallowed';
+  if(config.mode==='simulation') return 'simulation';
+  if(!readable(config)) return 'disabled';
+  if(!allows(config.host,config.port,agent.row.factory,agent.row.id)) return 'disallowed';
   return agent.waiting?'waiting':agent.client?.diagnostics().state??'disconnected';
 }
 
 export function createPlcService(db,options={}) {
-  const allows=endpointPolicy(options.endpoints);
-  const readEnabled=options.readEnabled!==false;
+  const explicit=endpointPolicy(options.endpoints);
+  const allows=options.endpointAllowed??((host,port)=>privateEndpoint(host,port)&&
+    !Object.values(networkInterfaces()).flat().some(adapter=>adapter?.address===host)||
+    isIPv4(host)&&host.startsWith('127.')&&explicit(host,port));
+  const readable=isReal;
+  const endpoint=config=>config.host+':'+config.port;
+  const memorySessions=new Set();
+  const invalidatedProbes=new WeakSet();
   const maxConnections=limit(options.maxConnections,1,256,32);
   const maxRequests=limit(options.maxRequests,1,maxConnections,Math.min(8,maxConnections));
   const load=options.load??(async()=>{
@@ -38,8 +48,11 @@ export function createPlcService(db,options={}) {
 
   function info(agent) {
     const config=agent.config;
-    return {...agent.client?.diagnostics(),id:agent.row.id,name:agent.row.name,host:config?.host,port:config?.port,
-      state:statusFor(agent,allows),enabled:config?.enabled??false,lastGood:agent.lastOK??null,
+    const lastSample=agent.items.reduce((latest,item)=>item.sample?.timestamp>(latest?.timestamp??0)?
+      {tag:item.tag.name,value:item.sample.value,timestamp:item.sample.timestamp}:latest,null);
+    return {...agent.client?.diagnostics(),lastSample,id:agent.row.id,name:agent.row.name,host:config?.host,port:config?.port,
+      tcpConnected:agent.client?.connected??false,slmpConnected:plcVehicle(agent,layouts.get(agent.row.factory)).online,
+      mode:config?.mode,state:statusFor(agent,allows,readable),enabled:config?.enabled??false,lastGood:agent.lastOK??null,
       quality:config?.mode==='simulation'?'simulation':plcVehicle(agent,layouts.get(agent.row.factory)).connectionQuality,
       retryAt:agent.retryAt||null,tagCount:agent.items.length};
   }
@@ -65,14 +78,18 @@ export function createPlcService(db,options={}) {
       for(const row of data.rows) {
         const key=keyFor(row.factory,row.id),previous=agents.get(key);
         const config=row.config;
-        const allowed=Boolean(readEnabled&&config?.enabled&&config.mode==='read-only'&&allows(config.host,config.port));
+        const allowed=Boolean(readable(config)&&config.enabled&&allows(config.host,config.port,row.factory,row.id));
         const sameConfig=previous&&same(previous.config,config);
         const agent=sameConfig?previous:{row,config,items:[],retryAt:0,failures:0,lastStart:0,generation:0};
         if(previous&&!sameConfig) disconnect(previous);
-        const next=prepareTags(row.tags,config,key,agent.items);
+        const needsD20=isReal(config)&&!row.tags.some(tag=>tag.enabled&&tag.signal==='routeSelector');
+        const tags=needsD20?[...row.tags,tagInput({name:'D20',signal:'routeSelector',address:'D20',type:'UINT16',
+          interval:config.pollInterval},'plc-route-selector-health')]:row.tags;
+        const next=prepareTags(tags,config,key,agent.items);
         if(agent.items.length!==next.length||next.some((item,index)=>item!==agent.items[index])) agent.generation++;
         agent.row=row;agent.items=next;agent.active=allowed;
-        if(allowed&&!agent.client) agent.client=new SlmpClient({...config,routing:routing(config)});
+        if(allowed&&!agent.client) agent.client=new SlmpClient({...config,routing:routing(config),
+          writeEnabled:config.mode==='read-write'});
         if(!allowed) disconnect(agent);
         agents.set(key,agent);found.add(key);
       }
@@ -144,25 +161,36 @@ export function createPlcService(db,options={}) {
         console.error('PLC journal failed:',error.code??'INTERNAL');
       }).finally(()=>{journalJob=undefined;});
     }
-    const ready=[...agents.values()].filter(agent=>agent.active&&!agent.busy&&agent.retryAt<=now&&
+    const ready=[...agents.values()].filter(agent=>agent.active&&!agent.busy&&!memorySessions.has(endpoint(agent.config))&&agent.retryAt<=now&&
       agent.items.some(item=>item.due<=now)).sort((a,b)=>a.lastStart-b.lastStart);
     for(const agent of ready) {
       if(active+probes.size>=maxRequests) break;
+      const peers=[...agents.values()].filter(other=>other!==agent&&other.config&&other.client?.open&&endpoint(other.config)===endpoint(agent.config));
+      if(peers.some(peer=>peer.busy)) {agent.waiting=true;continue;}
+      for(const peer of peers) {peer.client.close();peer.waiting=true;}
       if(!agent.client.open&&!freeSocket(agent)) {agent.waiting=true;continue;}
       const [batch]=buildBatches(agent.items.filter(item=>item.due<=now+12));
       enqueue(agent,batch);
     }
   }
 
-  async function test(factory,id,config,tags,tcpOnly=false) {
-    if(!readEnabled) throw new HttpError(409,'Máy chủ đang đặt PLC_MODE=simulation. Bật read-only sau khi xác nhận endpoint.');
-    const tag=tags.find(tag=>tag.enabled&&tag.signal==='routeSelector')??tags.find(tag=>tag.enabled);
-    if(!tcpOnly&&!tag) throw new HttpError(409,'Cần ít nhất một tag đang bật để kiểm tra đọc SLMP.');
-    if(!allows(config.host,config.port)) throw new HttpError(403,'IP và cổng PLC chưa được máy chủ cho phép.');
-    const key=keyFor(factory,id);
-    if(!running||probes.size>=2||probes.has(key)||active+probes.size>=maxRequests||!freeSocket()) {
+  async function test(factory,id,config,tcpOnly=false) {
+    if(!readable(config)) throw new HttpError(409,'Chọn chế độ PLC thật trước khi kiểm tra.');
+    if(!allows(config.host,config.port)) throw new HttpError(403,'Endpoint PLC nằm ngoài mạng nội bộ.');
+    const key=keyFor(factory,id),agent=agents.get(key);
+    const target=endpoint(config),request={family:'D',address:20,mode:'word',count:1};
+    if(tcpOnly&&agent?.client?.connected&&same(config,agent.config)) {
+      return {ok:true,existing:true};
+    }
+    if(!tcpOnly&&config.enabled&&agent?.active&&same(config,agent.config)) {
+      const result=await memory(factory,id,{batches:[{request}]});
+      return {ok:result.status==='read',address:'D20',d20:result.entries[0].before?.[0],...result.diagnostics,
+        ...result.failure&&{lastError:result.failure.code,lastEndCode:result.failure.endCode}};
+    }
+    if(!running||memorySessions.has(endpoint(config))||[...agents.values()].some(item=>item.config&&item.client?.open&&endpoint(item.config)===endpoint(config))||probes.size>=2||probes.has(key)||active+probes.size>=maxRequests||!freeSocket()) {
       throw new HttpError(429,'Đang có yêu cầu kiểm tra hoặc polling; thử lại sau.');
     }
+    memorySessions.add(target);
     if(tcpOnly) {
       const started=performance.now(),socket=createConnection({host:config.host,port:config.port});
       probes.set(key,{close:()=>socket.destroy()});
@@ -173,49 +201,131 @@ export function createPlcService(db,options={}) {
           socket.once('close',()=>resolve({ok:false,lastError:'DISCONNECTED'}));
           socket.once('connect',()=>resolve({ok:true,responseMs:Math.round((performance.now()-started)*10)/10}));
         });
-      } finally {socket.destroy();probes.delete(key);}
+      } finally {socket.destroy();probes.delete(key);memorySessions.delete(target);}
     }
     const client=new SlmpClient({...config,routing:routing(config)});
     probes.set(key,client);
     try {
-      const words=await client.read(tagAddress(tag.address,tag.type));
-      return {ok:true,address:tag.address,...client.diagnostics(),...(tag.signal==='routeSelector'&&{d20:words[0]})};
+      const words=await client.read(request);
+      return {ok:true,address:'D20',d20:words[0],...client.diagnostics()};
     } catch {
       return {ok:false,...client.diagnostics()};
-    } finally {client.close();probes.delete(key);}
+    } finally {client.close();probes.delete(key);memorySessions.delete(target);}
   }
 
-  async function preview(factory,id) {
-    if(!readEnabled) throw new HttpError(409,'Máy chủ đang ở chế độ Simulation.');
-    const agent=agents.get(keyFor(factory,id));
-    if(!agent?.active||!agent.client||!plcVehicle(agent,layouts.get(factory)).online||
-      Date.now()-(agent.lastOK??0)>5000) throw new HttpError(409,'AGV chưa có phản hồi PLC đủ mới tại nhà máy.');
-    if(agent.busy||active+probes.size>=maxRequests||!agent.client.open) throw new HttpError(429,'Đường đọc PLC đang bận. Thử lại sau.');
-    const generation=agent.generation;
-    active++;agent.busy=true;
+  async function preview(factory,id,actionType) {
+    const blocks=[[20,1],[RFID_START,48],[ACTION_START,actionType==='UINT16'?47:48]];
+    const result=await memory(factory,id,{batches:blocks.map(([address,count])=>
+      ({request:{family:'D',mode:'word',address,count}}))});
+    if(result.status!=='read') throw new HttpError(409,'Không đọc đủ dữ liệu tuyến PLC ('+result.failure?.code+').');
     const words={};
-    try {
-      for(const address of [RFID_START,ACTION_START]) {
-        if(!agent.active||generation!==agent.generation) throw Error('PLC changed');
-        const data=await agent.client.read({family:'D',mode:'word',address,count:48});
-        data.forEach((word,index)=>{words[address+index]=word;});
-      }
-      if(!agent.active||generation!==agent.generation) throw Error('PLC changed');
-      return {words,at:new Date().toISOString()};
-    } catch {
-      throw new HttpError(502,'Không đọc đủ hai mảng PLC trên cùng kết nối.');
-    } finally {active--;agent.busy=false;}
+    for(const [index,[start]] of blocks.entries()) {
+      result.entries[index].before.forEach((word,offset)=>{words[start+offset]=word;});
+    }
+    return {d20:words[20],words,at:new Date().toISOString()};
   }
 
-  return {
-    allows,test,preview,readEnabled,snapshot,inspect:factory=>[...agents.values()].filter(agent=>agent.row.factory===factory).map(info),
-    changed(factory,id,close=true) {
+  async function memory(factory,id,{actor,batches,write=false,details={}}) {
+    const key=keyFor(factory,id);
+    const {rows:[row]}=await db.query('SELECT config FROM plc_connections WHERE factory_id=$1 AND vehicle_id=$2',[factory,id]);
+    const config=row?.config;
+    if(!config?.enabled||!readable(config)||(write&&config.mode!=='read-write')) {
+      throw new HttpError(409,'Cần bật kết nối PLC với chế độ phù hợp cho AGV.');
+    }
+    if(!allows(config.host,config.port)) throw new HttpError(403,'Endpoint PLC nằm ngoài mạng nội bộ.');
+    const ranges=write?writeRanges(config.writeRegions??''):[];
+    if(write&&!batches.every(({request:r})=>Array.from({length:r.count},(_,index)=>r.address+index)
+      .every(address=>ranges.some(range=>range.family===r.family&&range.start<=address&&range.end>=address)))) {
+      throw new HttpError(403,'Địa chỉ ghi nằm ngoài vùng nhớ đã xác nhận cho AGV.');
+    }
+    const target=endpoint(config);
+    const agent=agents.get(key);
+    const reuse=agent?.active&&agent.client?.open&&same(config,agent.config);
+    if(!running||memorySessions.has(target)||probes.has(key)||active+probes.size>=maxRequests||
+      [...agents.values()].some(item=>item.busy&&endpoint(item.config)===target)||(!reuse&&!freeSocket())) {
+      throw new HttpError(429,'Kết nối PLC đang bận. Thử lại sau.');
+    }
+    for(const peer of agents.values()) if(peer!==agent&&peer.config&&peer.client?.open&&endpoint(peer.config)===target) {
+      peer.client.close();peer.waiting=true;
+    }
+    const client=reuse?agent.client:new SlmpClient({...config,routing:routing(config),writeEnabled:write});
+    if(reuse) agent.busy=true;
+    probes.set(key,client);memorySessions.add(target);
+    const entries=batches.map(({request,values})=>({address:request.family+request.address,requested:values}));
+    let auditId;
+    let status='failed',sent=false,failure=null;
+    try {
+      if(write) {
+        const audit=await db.query(`INSERT INTO plc_endpoint_audit(factory,vehicle,actor,current)
+          VALUES($1,$2,$3,$4) RETURNING id`,[factory,id,actor,
+          {event:'memory-write',host:config.host,port:config.port,status:'started',entries,details}]);
+        auditId=audit.rows[0].id;
+        const current=await db.query('SELECT config FROM plc_connections WHERE factory_id=$1 AND vehicle_id=$2',[factory,id]);
+        if(invalidatedProbes.has(client)||!running||!same(config,current.rows[0]?.config)||!allows(config.host,config.port,factory,id)) {
+          throw new HttpError(409,'Cấu hình PLC đã thay đổi.');
+        }
+      }
+      for(const [index,batch] of batches.entries()) {
+        if(invalidatedProbes.has(client)||!running) throw new HttpError(409,'Kết nối đã thay đổi.');
+        entries[index].before=await client.read(batch.request,{connectedOnly:reuse||index!==0});
+      }
+      if(write) {
+        if(details.routeId&&config.handshakeAddress) {
+          const type=config.handshakeAddress.startsWith('M')?'BOOL':'UINT16';
+          const {request}=memoryRequest({address:config.handshakeAddress,type});
+          const [ready]=await client.read(request,{connectedOnly:true});
+          if(ready!==config.handshakeValue) throw Object.assign(new Error('PLC chưa sẵn sàng.'),{code:'HANDSHAKE_NOT_READY'});
+        }
+        for(const [index,batch] of batches.entries()) {
+          if(invalidatedProbes.has(client)||!running) throw new HttpError(409,'Kết nối đã thay đổi.');
+          if(!allows(config.host,config.port,factory,id)) throw new HttpError(403,'Endpoint PLC nằm ngoài mạng nội bộ.');
+          sent=true;
+          await client.write(batch.request,batch.values);
+          entries[index].acknowledged=true;
+        }
+        for(const [index,batch] of batches.entries()) {
+          entries[index].after=await client.read(batch.request,{connectedOnly:true});
+        }
+        status=entries.every(item=>same(item.requested,item.after))?'verified':'mismatch';
+      } else status='read';
+    } catch(error) {
+      if(!auditId&&write) throw error;
+      status=sent?'unverified':'failed';
+      failure={code:error.code??'REQUEST_FAILED',endCode:error.endCode??null};
+    } finally {
+      if(reuse) agent.busy=false;
+      else client.close();
+      memorySessions.delete(target);probes.delete(key);
+      if(auditId) await db.query(`UPDATE plc_endpoint_audit SET current=current || $2::jsonb WHERE id=$1`,
+        [auditId,{status,entries,failure}]);
+    }
+    const diagnostics=client.diagnostics();
+    return {status,entries,failure,responseMs:diagnostics.responseMs,diagnostics,auditId};
+  }
+
+  function changed(factory,id,close=true) {
       revision++;refreshAt=0;
+      if(close&&id!==undefined) {
+        const probe=probes.get(keyFor(factory,id));
+        if(probe) {probe.close();invalidatedProbes.add(probe);}
+      }
       for(const agent of agents.values()) if(agent.row.factory===factory&&(id===undefined||agent.row.id===id)) {
         if(close) disconnect(agent);
         else {agent.generation++;agent.active=false;}
       }
-    },
+  }
+  function track(operation) {
+    return (...args)=>{
+      const job=operation(...args);
+      jobs.add(job);
+      const done=()=>jobs.delete(job);
+      void job.then(done,done);
+      return job;
+    };
+  }
+  return {
+    allows,test:track(test),preview:track(preview),readable,snapshot,changed,memory:track(memory),
+    inspect:factory=>[...agents.values()].filter(agent=>agent.row.factory===factory).map(info),
     start() {
       if(running) return;
       running=true;tick();timer=setInterval(tick,25);

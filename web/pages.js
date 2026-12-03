@@ -1,13 +1,12 @@
 import {
-  $, badge, battery, empty, escape as e, icon, link, modeLabel, option, panel, pointTypes, roles,
-  shortDate, statuses, table, taskBadge, vehicleStatus
+  $, badge, battery, empty, escape as e, icon, link, option, panel, roles,
+  shortDate, statuses, table, vehicleStatus
 } from './ui.js';
-import {mountMap} from './map.js';
 import {mountPlcSettings,mountAgvDetail,mountPlcJournal,positionLabel} from './plc-pages.js';
 import {mountRfidPage} from './programming/rfid.js';
 import {mountRoutePage} from './programming/routes.js';
 import {mountActivity} from './programming/activity.js';
-import {mountPlcSync} from './programming/plc-sync.js';
+import {mountPlcMemory,mountPlcSync} from './programming/plc-sync.js';
 import {mountCad} from './cad/editor.js';
 import {installCommands} from './cad/commands.js';
 import {installFiles} from './cad/files.js';
@@ -21,30 +20,31 @@ import {edgeId} from './cad/navigation.js';
 import {pointOnSegment} from './geometry.js';
 
 export const groups = [
-  ['Giám sát',[
-    ['overview','Tổng quan','dashboard','Theo dõi đội xe và hoạt động tại nhà máy hiện tại.'],
+  ['Tổng quan',[
+    ['overview','Tổng quan nhà máy','dashboard','Theo dõi đội xe và hoạt động tại nhà máy hiện tại.'],
     ['fleet','Giám sát Realtime','agv','Theo dõi vị trí, mức pin và kết nối từng xe.'],
     ['map','Bản đồ Realtime','map','Theo dõi vị trí RFID đã xác nhận và tuyến của AGV.'],
     ['agv-detail','Chi tiết AGV','agv','Vị trí, trạng thái và chất lượng từng tag.'],
+  ]],
+  ['Thiết kế và lập trình',[
     ['layout','Layout Designer','edit','Vẽ mặt bằng vật lý, đường AGV và điểm dừng.'],
     ['rfids','Quản lý RFID','map','Quản lý UID UINT32 và vị trí trên mặt bằng.'],
     ['programming','Lập trình tuyến đường','traffic','Thiết kế thứ tự RFID, Action và đối chiếu bộ nhớ PLC.']
   ]],
-  ['Vận hành',[
-    ['tasks','Quản lý nhiệm vụ','tasks','Tạo và theo dõi nhiệm vụ vận chuyển mô phỏng.'],
-    ['traffic','Điều phối giao thông','traffic','Theo dõi các điểm được giữ cho xe đang chạy.'],
-    ['charging','Quản lý trạm sạc','charge','Theo dõi trạm sạc và đưa AGV về sạc trong mô phỏng.'],
-    ['faults','Nhật ký lỗi','alert','Theo dõi cảnh báo PLC, thời gian kết thúc và xác nhận.'],
-    ['history','Xu hướng lịch sử','dashboard','Xem dữ liệu telemetry đã lấy mẫu theo thời gian.'],
-    ['kpi','Báo cáo KPI','dashboard','Theo dõi kết nối, chất lượng tag và cảnh báo 24 giờ.'],
-    ['maintenance','Bảo trì','settings','Lập lịch và ghi nhận công việc bảo trì theo nhà máy.']
-  ]],
-  ['Quản trị',[
+  ['PLC',[
     ['plc','Kết nối PLC','plc','Cấu hình kết nối Mitsubishi FX5U theo từng AGV.'],
     ['plc-sync','PLC Read/Write','plc','Xem trước và đọc đối chiếu dữ liệu tuyến.'],
     ['sync-history','Lịch sử đồng bộ','tasks','Kết quả đọc đối chiếu và thử Mock theo nhà máy.'],
     ['tags','Quản lý tag PLC','layers','Ánh xạ thanh ghi, chu kỳ đọc và mẫu tag theo nhà máy.'],
     ['diagnostics','Chẩn đoán truyền thông','traffic','Theo dõi kết nối TCP, độ trễ, timeout và end code.'],
+    ['plc-monitor','PLC Monitor','plc','Đọc và ghi bộ nhớ theo AGV.']
+  ]],
+  ['Quản lý',[
+    ['faults','Nhật ký lỗi','alert','Theo dõi cảnh báo PLC và xác nhận.'],
+    ['history','Xu hướng lịch sử','dashboard','Xem dữ liệu telemetry theo thời gian.'],
+    ['kpi','Báo cáo KPI','dashboard','Theo dõi kết nối và chất lượng tag.'],
+    ['maintenance','Bảo trì','settings','Lập lịch và ghi nhận bảo trì theo nhà máy.'],
+    ['vehicles','Quản lý AGV','agv','Thêm AGV và quản lý thiết bị theo nhà máy.'],
     ['factories','Quản lý nhà máy','factory','Xem các nhà máy bạn có quyền truy cập.'],
     ['accounts','Quản lý tài khoản','users','Cấp và thu hồi quyền tại từng nhà máy.'],
     ['settings','Cài đặt hệ thống','settings','Quản lý chế độ hoạt động và tốc độ mô phỏng.']
@@ -60,46 +60,6 @@ const field = (label,name,attributes = '') => '<label>' + e(label) + '<input nam
 const select = (label,name,options,required = true) => '<label>' + e(label) + '<select name="' + name + '"' + (required ? ' required' : '') + '>' + options + '</select></label>';
 const form = (id,html) => '<form id="' + id + '" class="form-grid">' + html + '</form>';
 const mark = vehicle => badge(...vehicleStatus(vehicle).slice(0,2));
-const targetOptions = (layout,kind) => layout.nodes.filter(node => kind === 'charge' ? node.type === 'charger' : true)
-  .map(node => option(node.id,node.label ? node.id + ' · ' + node.label : node.id)).join('');
-const vehicleOptions = (vehicles,first = 'Tự động chọn xe') => option('',first) + vehicles.map(vehicle => option(vehicle.id,vehicle.name === vehicle.id ? vehicle.id : vehicle.id + ' · ' + vehicle.name)).join('');
-const waitReason = {charger:'Trạm sạc đang có xe',traffic:'Chờ tuyến khả dụng',route:'Chờ xe hoặc tuyến phù hợp'};
-
-function taskTable(state, operate = false, limit = 100, kind) {
-  return table(['Mã','Điểm đến','Loại','Trạng thái','AGV','Thời gian',...(operate ? ['Thao tác'] : [])], state.tasks.filter(task =>
-    !kind || task.kind === kind).slice(0,limit).map(task => [
-    mono('#'+task.id),mono(task.target), task.kind === 'charge' ? 'Sạc pin' : 'Vận chuyển',taskBadge(task.status),
-    mono(task.assignment?.vehicle ?? task.vehicle),e(shortDate(task.created)),
-    ...(operate ? [task.status === 'queued' ? '<button type="button" data-task="' + e(task.id) + '">Hủy</button>' : '—'] : [])
-  ]), 'Chưa có nhiệm vụ.');
-}
-
-function addTaskForm(ctx,kind) {
-  if (!ctx.can('operator')) return note('Cần quyền vận hành để tạo nhiệm vụ.');
-  if (ctx.state.mode !== 'simulation') return note('Nhà máy đang ở chế độ PLC chỉ đọc.');
-  const targets = targetOptions(ctx.state.layout,kind);
-  if (!targets) return note(kind === 'charge' ? 'Thêm trạm sạc trong trang Thiết kế Layout.' : 'Thêm điểm đến trong trang Thiết kế Layout.');
-  return form('task-form',select(kind === 'charge' ? 'Trạm sạc' : 'Điểm đến','target',targets) +
-    select('AGV','vehicle',vehicleOptions(ctx.state.vehicles),false) + submit(kind === 'charge' ? 'Tạo yêu cầu sạc' : 'Tạo nhiệm vụ'));
-}
-
-function wireTaskForm(ctx,kind) {
-  ctx.form('task-form',async data => {
-    await ctx.api('/tasks','POST',{target:data.target,vehicle:data.vehicle || null,kind});
-    ctx.notify('Đã đưa nhiệm vụ vào hàng chờ.');
-    await ctx.refresh();
-  });
-  const tasks = $('tasks-table');
-  if (tasks) tasks.onclick = event => {
-    const id = event.target.closest('[data-task]')?.dataset.task;
-    if (id) ctx.run(async () => {
-      await ctx.api('/tasks/'+id+'/cancel','POST');
-      ctx.notify('Đã hủy nhiệm vụ #' + id + '.');
-      await ctx.refresh();
-    });
-  };
-}
-
 function roleChecks(names, selected = [], disabled = false, allowAdmin = true) {
   return '<span class="inline-checks">' + Object.entries(roles).filter(([key]) => allowAdmin || key !== 'admin').map(([key,label]) =>
     '<label><input type="checkbox" name="' + e(names) + '" value="' + key + '"' + (selected.includes(key) ? ' checked' : '') +
@@ -109,14 +69,9 @@ function roleChecks(names, selected = [], disabled = false, allowAdmin = true) {
 export function renderPage(id,ctx) {
   const [title,symbol,description] = pages.get(id);
   const content = $('content');
-  const heading = '<div class="page-heading"><div><h1>' + title + '</h1><p>' + description + '</p></div>' +
-    (ctx.factory && ctx.state.mode ? '<span id="page-mode" class="pill tone-teal">' + icon('layers') + e(modeLabel(ctx.state.mode)) + '</span>' : '') + '</div>';
+  const heading = '<div class="page-heading"><div><h1>' + title + '</h1><p>' + description + '</p></div></div>';
   let html, map, onUpdate, onEnter;
   const noAccess = note('Cần quyền quản trị tại nhà máy đang chọn.');
-  const mount = (options = {}) => {
-    map = mountMap($('map-host'),ctx.state.layout,{revision:ctx.state.revision,onVehicle:ctx.openVehicle,...options});
-    return map;
-  };
   if (!ctx.factory && id !== 'factories' && id !== 'accounts') {
     content.innerHTML = heading + note('Tài khoản chưa có quyền truy cập nhà máy.');
     return {};
@@ -146,6 +101,10 @@ export function renderPage(id,ctx) {
     content.innerHTML=heading+slot('program-page');
     return mountRoutePage($('program-page'),ctx);
   }
+  if(id==='plc-monitor') {
+    content.innerHTML=heading+slot('sync-page');
+    return mountPlcMemory($('sync-page'),ctx);
+  }
   if(id==='plc-sync'||id==='sync-history') {
     content.innerHTML=heading+slot('sync-page');
     return mountPlcSync($('sync-page'),ctx,id==='sync-history');
@@ -154,7 +113,7 @@ export function renderPage(id,ctx) {
     content.innerHTML=heading+slot('program-page');
     return mountActivity($('program-page'),ctx,id);
   }
-  if (id==='plc'||id==='tags') {
+  if (id==='plc'||id==='tags'||id==='vehicles') {
     content.innerHTML=heading+slot('plc-page');
     return mountPlcSettings(id,$('plc-page'),ctx);
   }
@@ -167,13 +126,54 @@ export function renderPage(id,ctx) {
     return mountPlcJournal(id,$('plc-page'),ctx);
   }
 
+  function mountLiveMap() {
+        const scene=mountProgrammingMap($('map-host'),ctx.state.layout,{onVehicle:ctx.openVehicle});
+        let layoutRevision=ctx.state.revision,cards=[],dead=false;
+        const loadCards=()=>ctx.run(async()=>{
+          const loaded=await ctx.api('/rfids');if(!dead) {cards=loaded;scene.cards(cards);}
+        });
+        void loadCards();
+        map={
+          updateLayout(layout,revision){
+            if(layoutRevision!==revision) {layoutRevision=revision;scene.updateModel(layout);void loadCards();}
+          },
+          updateFleet(vehicles){
+            const byUid=new Map(cards.filter(card=>card.active).map(card=>[card.uid,card]));
+            const live=[],highlightedPaths=[],highlights=[],activeEdges=new Set();
+            for(const vehicle of vehicles) {
+              const {source,currentRfid,positionQuality,activeRoute,selectedRoute}=vehicle;
+              const point=source==='plc'?byUid.get(vehicle.mappedRfid?.uid??vehicle.lastRfid?.uid)??ctx.state.layout.nodes.find(node=>node.id===vehicle.node):
+                vehicle.position??ctx.state.layout.nodes.find(node=>node.id===vehicle.node);
+              if(point) live.push({...invertY(point),id:vehicle.id,stale:source==='plc'&&(positionQuality!=='GOOD'||vehicle.positionUnknown),
+                heading:source==='plc'&&positionQuality==='GOOD'&&!vehicle.positionUnknown?vehicle.heading:undefined,
+                label:vehicle.name+(vehicle.battery===undefined?'':' · '+vehicle.battery+'%')+
+                  (activeRoute?' · '+activeRoute.name:selectedRoute?' · D20 '+selectedRoute:'')});
+              if(positionQuality==='GOOD'&&byUid.has(currentRfid)) highlights.push(currentRfid);
+              if(activeRoute?.geometryPaths?.length) highlightedPaths.push(...activeRoute.geometryPaths);
+              else if(activeRoute?.edgeIds?.length) activeRoute.edgeIds.forEach(id=>activeEdges.add(id));
+            }
+            const {nodes,edges}=ctx.state.layout;
+            const nodeMap=new Map(nodes.map(node=>[node.id,node])),verified=[...highlightedPaths];
+            for(const [index,edge] of edges.entries()) {
+              if(!activeEdges.has(edgeId(edge,index))) continue;
+              const a=nodeMap.get(edge.from),b=nodeMap.get(edge.to);
+              if(!a||!b) continue;
+              const count=edge.control||edge.arc?24:edge.via?.length?Math.min(40,edge.via.length+2):1;
+              verified.push(Array.from({length:count+1},(_,i)=>invertY(pointOnSegment({...edge,a,b},i/count))));
+            }
+            scene.live(live,[],highlights,verified);
+          },
+          isDirty:()=>false,dispose(){dead=true;scene.dispose();}
+        };
+
+  }
+
   switch (id) {
     case 'overview':
       html = '<div class="metrics" id="metrics"></div><div class="dashboard-grid">' +
         panel('Sơ đồ nhà máy','map',slot('map-host'),link('map','Mở bản đồ')) +
-        panel('Trạng thái đội xe','agv',slot('fleet-preview'),link('fleet','Xem tất cả')) +
-        panel('Nhiệm vụ gần đây','tasks',slot('recent'),link('tasks','Xem nhiệm vụ'),'wide') + '</div>';
-      onEnter = () => mount({compact:true});
+        panel('Trạng thái đội xe','agv',slot('fleet-preview'),link('fleet','Xem tất cả'))+'</div>';
+      onEnter = mountLiveMap;
       onUpdate = state => {
         const counts = Object.fromEntries(Object.keys(statuses).map(key => [key,0]));
         for (const vehicle of state.vehicles) {
@@ -187,11 +187,10 @@ export function renderPage(id,ctx) {
           '<div class="fleet-row"><span class="unit">'+icon('agv')+'</span><div><strong title="'+e(vehicle.id)+'">'+e(vehicle.id)+
           '</strong><small>'+e(positionLabel(vehicle))+' · '+(vehicle.battery ?? '—')+
           (vehicle.battery === undefined ? '' : '%')+'</small></div>'+mark(vehicle)+'</div>').join('')+'</div>' : empty('Nhà máy chưa có AGV.');
-        $('recent').innerHTML = taskTable(state,false,5);
       };
       break;
     case 'fleet':
-      html = panel('Danh sách AGV','agv',slot('fleet-table'),ctx.can('admin') ? link('plc','Thêm AGV') : '');
+      html = panel('Danh sách AGV','agv',slot('fleet-table'),ctx.can('admin') ? link('vehicles','Thêm AGV') : '');
       onEnter=()=>{
         $('fleet-table').onclick=event=>{
           const id=event.target.closest('[data-vehicle]')?.dataset.vehicle;
@@ -211,103 +210,16 @@ export function renderPage(id,ctx) {
     case 'map':
       html = panel('Sơ đồ tuyến và vị trí AGV','map',slot('map-host'))+
         panel('Vị trí từng AGV','agv',slot('map-positions'));
-      onEnter = () => {
-        const scene=mountProgrammingMap($('map-host'),ctx.state.layout,{onVehicle:ctx.openVehicle});
-        let layoutRevision=ctx.state.revision,cards=[],dead=false;
-        const loadCards=()=>ctx.run(async()=>{
-          const loaded=await ctx.api('/rfids');if(!dead) {cards=loaded;scene.cards(cards);}
-        });
-        void loadCards();
-        map={
-          updateLayout(layout,revision){
-            if(layoutRevision!==revision) {layoutRevision=revision;scene.updateModel(layout);void loadCards();}
-          },
-          updateReserved(){},
-          updateFleet(vehicles){
-            const byUid=new Map(cards.filter(card=>card.active).map(card=>[card.uid,card]));
-            const live=[],paths=[],highlights=[],activeEdges=new Set();
-            for(const vehicle of vehicles) {
-              const {source,currentRfid,positionQuality,activeRoute,selectedRoute}=vehicle;
-              const point=source==='plc'?byUid.get(vehicle.mappedRfid?.uid??vehicle.lastRfid?.uid)??ctx.state.layout.nodes.find(node=>node.id===vehicle.node):
-                vehicle.position??ctx.state.layout.nodes.find(node=>node.id===vehicle.node);
-              if(point) live.push({...invertY(point),id:vehicle.id,stale:source==='plc'&&(positionQuality!=='GOOD'||vehicle.positionUnknown),
-                label:vehicle.name+(vehicle.battery===undefined?'':' · '+vehicle.battery+'%')+
-                  (activeRoute?' · '+activeRoute.name:selectedRoute?' · D20 '+selectedRoute:'')});
-              if(positionQuality==='GOOD'&&byUid.has(currentRfid)) highlights.push(currentRfid);
-              if(activeRoute?.edgeIds?.length) activeRoute.edgeIds.forEach(id=>activeEdges.add(id));
-              else {
-                const routePoints=(activeRoute?.uids??[]).map(uid=>byUid.get(uid));
-                for(let i=1;i<routePoints.length;i++) if(routePoints[i-1]&&routePoints[i]) {
-                  paths.push([invertY(routePoints[i-1]),invertY(routePoints[i])]);
-                }
-              }
-            }
-            const {nodes,edges}=ctx.state.layout;
-            const nodeMap=new Map(nodes.map(node=>[node.id,node])),verified=[];
-            for(const [index,edge] of edges.entries()) {
-              if(!activeEdges.has(edgeId(edge,index))) continue;
-              const a=nodeMap.get(edge.from),b=nodeMap.get(edge.to);
-              if(!a||!b) continue;
-              const count=edge.control||edge.arc?24:edge.via?.length?Math.min(40,edge.via.length+2):1;
-              verified.push(Array.from({length:count+1},(_,i)=>invertY(pointOnSegment({...edge,a,b},i/count))));
-            }
-            scene.live(live,paths,highlights,verified);
-          },
-          isDirty:()=>false,dispose(){dead=true;scene.dispose();}
-        };
-        $('map-host').insertAdjacentHTML('afterbegin','<p class="muted">Nét đứt nối RFID minh họa thứ tự thẻ. Điểm màu xám là vị trí đã xác nhận trước đó.</p>');
-      };
+      onEnter = mountLiveMap;
       onUpdate=state=>{
-        const html=table(['AGV','Vị trí','RFID tiếp theo','Tuyến','Pin','Kết nối'],state.vehicles.map(vehicle=>[
-          mono(vehicle.id),e(positionLabel(vehicle)),mono(vehicle.activeRoute?.nextRfid??vehicle.targetRfid??vehicle.targetNode),
+        const html=table(['AGV','Vị trí','RFID hiện tại','RFID tiếp theo','Tuyến','Pin','Trạng thái','Mã lỗi','Kết nối'],state.vehicles.map(vehicle=>[
+          mono(vehicle.id),e(positionLabel(vehicle)),mono(vehicle.currentRfid),mono(vehicle.activeRoute?.nextRfid??vehicle.targetRfid??vehicle.targetNode),
           e(vehicle.activeRoute?.name??(vehicle.selectedRoute?'D20 · '+vehicle.selectedRoute:'—')),battery(vehicle.battery),
+          mark(vehicle),mono(vehicle.telemetry?.find(tag=>tag.signal==='errorCode'&&tag.quality==='GOOD')?.value),
           e({online:'Online',offline:'Offline',stale:'Stale',simulation:'Simulation'}[vehicle.connectionQuality]??'—')
         ]),'Chưa có AGV.');
         const target=$('map-positions');
         if(target.dataset.contentSeed!==html) {target.dataset.contentSeed=html;target.innerHTML=html;}
-      };
-      break;
-    case 'tasks':
-    case 'charging': {
-      const charging = id === 'charging';
-      const kind = charging ? 'charge' : 'transport';
-      html = (charging ? panel('Trạng thái trạm sạc','charge',slot('chargers')) : '') +
-        panel(charging ? 'Yêu cầu sạc' : 'Tạo nhiệm vụ','plus',body(slot('task-input'))) +
-        panel(charging ? 'Nhiệm vụ sạc' : 'Danh sách nhiệm vụ','tasks',slot('tasks-table'));
-      let formSignature;
-      onEnter = () => wireTaskForm(ctx,kind);
-      onUpdate = state => {
-        $('tasks-table').innerHTML = taskTable(state,ctx.can('operator'),100,charging ? 'charge' : undefined);
-        if (charging) $('chargers').innerHTML = table(['Trạm','Tên','Trạng thái','Đang sạc','Pin'],
-          state.layout.nodes.filter(node => node.type === 'charger').map(node => {
-            const vehicle = state.vehicles.find(vehicle => vehicle.node === node.id && vehicle.status === 'charging');
-            const reserved = state.traffic.reserved.includes(node.id);
-            const status = vehicle ? badge('Đang sạc','amber') : reserved ? badge('Đã giữ chỗ','blue') : badge('Chưa có xe sạc','green');
-            return [mono(node.id),e(node.label || pointTypes.charger),status,mono(vehicle?.id),battery(vehicle?.battery)];
-          }),'Chưa có trạm sạc trên layout.');
-        const signature = state.revision + '/' + state.mode + '/' + state.vehicles.map(vehicle => vehicle.id).join(',');
-        if (signature !== formSignature) {
-          formSignature = signature;
-          ctx.state = state;
-          $('task-input').innerHTML = addTaskForm(ctx,kind);
-          wireTaskForm(ctx,kind);
-        }
-      };
-      break;
-    }
-    case 'traffic':
-      html = panel('Điểm giữ chỗ','traffic',slot('traffic-status')) + panel('Tuyến điều phối','map',slot('map-host'));
-      onEnter = () => mount();
-      onUpdate = state => {
-        const {reserved,waiting} = state.traffic;
-        const status = state.mode === 'read-only' ? 'Đang theo dõi PLC ở chế độ chỉ đọc.' :
-          waiting ? 'Nhiệm vụ #' + waiting.id + ' đến ' + waiting.target + ' · ' + waitReason[waiting.reason] :
-            'Không có nhiệm vụ bị giữ ở đầu hàng đợi.';
-        $('traffic-status').innerHTML = body('<div class="stack">' + note(status) +
-          table(['AGV','Tuyến đang giữ','Điểm đến'], state.vehicles.filter(vehicle => vehicle.motion).map(vehicle => [
-            mono(vehicle.id),mono([...new Set([vehicle.motion.segments[0]?.a.id, ...vehicle.motion.segments.map(segment => segment.b.id),vehicle.motion.end.id].filter(Boolean))].join(' → ')),
-            mono(vehicle.motion.end.id)
-          ]),'Chưa có điểm được giữ.') + (reserved.length ? '<small>Điểm đang giữ · ' + e(reserved.join(' · ')) + '</small>' : '') + '</div>');
       };
       break;
     case 'factories':
@@ -328,8 +240,8 @@ export function renderPage(id,ctx) {
         };
       };
       onUpdate = () => {
-        $('factory-list').innerHTML = table(['Mã','Tên','Chế độ','Thao tác'],ctx.factories().map(factory => [
-          mono(factory.code),e(factory.name),badge(modeLabel(factory.mode),'teal'),
+        $('factory-list').innerHTML = table(['Mã','Tên','Thao tác'],ctx.factories().map(factory => [
+          mono(factory.code),e(factory.name),
           factory.code === ctx.factory ? badge('Đang xem','blue') : '<button type="button" data-factory="' + e(factory.code) + '">Chọn nhà máy</button>'
         ]),'Chưa có nhà máy.');
       };
@@ -402,14 +314,12 @@ export function renderPage(id,ctx) {
       if (!ctx.can('admin')) {html = noAccess; break;}
       html = panel('Cài đặt nhà máy','settings',body('<div class="stack">' +
         form('settings-form',field('Tên nhà máy','name','required maxlength="100"') +
-          select('Chế độ','mode',option('simulation','Mô phỏng')+option('read-only','PLC chỉ đọc')) +
           field('Tốc độ mô phỏng (đơn vị bản đồ/giây)','speed','type="number" min="20" max="250" required') + submit('Lưu cài đặt')) +
-        note('Chế độ mô phỏng xử lý hàng đợi và hiển thị chuyển động. Chế độ PLC chỉ đọc lấy dữ liệu pin, RFID và trạng thái xe.') + '</div>')) +
-        panel('Dịch vụ','layers',body('<div class="inline-checks"><span>AGV FMS V0.4.3</span><span>PostgreSQL</span><span>WebSocket</span></div>'));
+        note('Chế độ mô phỏng hoặc PLC thật được đặt tại Kết nối PLC cho từng AGV.') + '</div>')) +
+        panel('Dịch vụ','layers',body('<div class="inline-checks"><span>AGV FMS V0.4.4</span><span>PostgreSQL</span><span>WebSocket</span></div>'));
       onEnter = () => {
         const target = $('settings-form');
         target.elements.name.value = ctx.factories().find(item => item.code === ctx.factory)?.name ?? ctx.factory;
-        target.elements.mode.value = ctx.state.mode;
         target.elements.speed.value = ctx.state.speed;
         ctx.form('settings-form',async data => {
           await ctx.api('/settings','PUT',{...data,speed:Number(data.speed)});
@@ -425,10 +335,8 @@ export function renderPage(id,ctx) {
   onEnter?.();
   const update = state => {
     ctx.state = state;
-    if ($('page-mode')) $('page-mode').innerHTML = icon('layers') + e(modeLabel(state.mode));
     if (map && state.layout) {
       map.updateLayout(state.layout,state.revision);
-      map.updateReserved(state.traffic.reserved,state.vehicles);
       map.updateFleet(state.vehicles);
     }
     onUpdate?.(state);

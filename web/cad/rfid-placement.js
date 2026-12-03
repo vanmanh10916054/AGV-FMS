@@ -1,4 +1,4 @@
-﻿import {parseUID,validUID} from '../programming/model.js';
+import {nextCardNumber,parseUID,validUID} from '../programming/model.js';
 import {designerDistance,linearStation,nearestLine} from './edit.js';
 import {distance,finitePoint,invertY,point,round,unitRatio} from './model.js';
 
@@ -25,7 +25,7 @@ export function closestStraight(layout,p,tolerance) {
 export function installRfidPlacement(editor,commands) {
   const {editable,ctx,q,button,layout,canvas,note,callbacks}=editor;
   if(!editable) return;
-  let session,cardList=[],disposed=false;
+  let session,cardList=[],disposed=false,cardsUnit=ctx.state.layout.cad?.unit??'mm';
   q('[data-ribbon=draw]').insertAdjacentHTML('beforeend',button('R','Thêm RFID','R · Thêm RFID trên đường AGV'));
   function show(pointValue,segment,api) {
     const panel=q('#cad-properties'),token=session;
@@ -56,12 +56,12 @@ export function installRfidPlacement(editor,commands) {
           point(Number(data.x)*factor,Number(data.y)*factor);
         if(!finitePoint(target)) throw Error('Tọa độ hoặc khoảng cách dọc đường line không hợp lệ.');
         if(current.some(card=>card.uid===uid)||layout().nodes.some(node=>node.rfid===uid)) throw Error('UID đã tồn tại tại nhà máy.');
-        const number=Math.max(0,...current.map(card=>card.cardNumber),...layout().nodes.map(node=>Number(/^R(\d+)$/.exec(node.label??'')?.[1])||0))+1;
+        const number=layout().nodes.reduce((next,node)=>Math.max(next,1+(Number(/^R(\d+)$/.exec(node.label??'')?.[1])||0)),nextCardNumber(current));
         const storedUnits=unitRatio(layout().cad.unit,ctx.state.layout.cad?.unit??'mm');
         const position=invertY({x:target.x*storedUnits,y:target.y*storedUnits});
         const card=await ctx.api('/rfids','POST',{cardNumber:number,name:'R'+number,uid,...position,notes:data.notes,layer:'RFID'});
         if(disposed) return;
-        cardList=[...current,card];canvas.paintOverlay();
+        cardList=[...current,card];cardsUnit=ctx.state.layout.cad?.unit??'mm';canvas.paintOverlay();
         if(session===token) {
           api.properties();note('Đã lưu '+card.name+' · '+card.uid+' · chọn điểm tiếp theo hoặc ESC.');
           canvas.overlay.focus();
@@ -81,7 +81,7 @@ export function installRfidPlacement(editor,commands) {
   const previousScene=callbacks.extraScene;
   callbacks.extraScene=()=>{
     const scene=previousScene?.()??{},layer=editor.layer('RFID');
-    const factor=unitRatio(ctx.state.layout.cad?.unit??'mm',layout().cad.unit);
+    const factor=unitRatio(cardsUnit,layout().cad.unit);
     return {...scene,programMarkers:layer?.visible===false?[]:cardList.filter(card=>card.active&&!card.nodeId)
       .map(card=>({x:card.x*factor,y:-card.y*factor,active:true,label:card.name}))};
   };

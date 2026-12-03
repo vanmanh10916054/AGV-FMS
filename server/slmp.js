@@ -47,10 +47,31 @@ export function buildRead({family,address,count,mode},routing={}) {
   return frame;
 }
 
-function decodeResponse(frame,request) {
+export function buildWrite(request,values,routing) {
+  const {family,mode,count}=request;
+  if(!(family==='M'?mode==='bit':['D','R'].includes(family)&&mode==='word')||
+    !Array.isArray(values)||values.length!==count||!values.every(value=>inRange(value,0,mode==='bit'?1:65535))) {
+    throw new SlmpError('DEVICE','Dữ liệu ghi D/R/M không hợp lệ.');
+  }
+  const header=buildRead(request,routing);
+  const payload=Buffer.alloc(mode==='bit'?Math.ceil(count/2):count*2);
+  values.forEach((value,i)=>{
+    if(mode==='bit') payload[i>>1]|=i%2?value:value<<4;
+    else payload.writeUInt16LE(value,2*i);
+  });
+  header.writeUInt16LE(12+payload.length,7);
+  header.writeUInt16LE(0x1401,11);
+  return Buffer.concat([header,payload]);
+}
+
+function decodeResponse(frame,request,write) {
   const endCode=frame.readUInt16LE(9);
   if(endCode) throw new SlmpError('END_CODE','PLC trả mã kết thúc SLMP.',endCode);
   const data=frame.subarray(11);
+  if(write) {
+    if(data.length) throw new SlmpError('FRAME','Phản hồi ghi có payload ngoài dự kiến.');
+    return [];
+  }
   const {mode,count}=request;
   if(data.length!==(mode==='bit'?Math.ceil(count/2):count*2)) throw new SlmpError('FRAME','Độ dài payload SLMP sai.');
   if(mode==='word') return Array.from({length:count},(_,i)=>data.readUInt16LE(i*2));
@@ -70,18 +91,27 @@ export class SlmpClient {
   #connectTimer;
   #readTimer;
   #metrics={state:'disconnected',requests:0,timeouts:0,errors:0,reconnects:0,connections:0,
-    successfulReads:0,failedReads:0,responseMs:null,lastEndCode:null,lastUpdate:null,lastError:null};
+    successfulReads:0,failedReads:0,successfulWrites:0,failedWrites:0,responseMs:null,lastEndCode:null,lastUpdate:null,lastError:null};
 
   constructor(config) {this.#config={connectTimeout:1000,readTimeout:1000,...config};}
   get connected() {return this.#metrics.state==='connected';}
   get open() {return Boolean(this.#socket);}
   diagnostics() {return {...this.#metrics};}
 
-  async read(request) {
-    const frame=buildRead(request,this.#config.routing);
+  async read(request,{connectedOnly=false}={}) {
+    return this.#exchange(request,buildRead(request,this.#config.routing),false,connectedOnly);
+  }
+
+  async write(request,values) {
+    if(this.#config.writeEnabled!==true) throw new SlmpError('WRITE_DISABLED','Không được phép ghi.');
+    return this.#exchange(request,buildWrite(request,values,this.#config.routing),true,true);
+  }
+
+  #exchange(request,frame,write,connectedOnly) {
+    if(connectedOnly&&!this.connected) throw new SlmpError('DISCONNECTED','Kết nối đã ngắt.');
     if(this.#request) throw new SlmpError('BUSY','Kết nối đã có yêu cầu chờ.');
     return new Promise((resolve,reject)=>{
-      this.#request={request,frame,resolve,reject};
+      this.#request={request,frame,write,resolve,reject};
       if(this.connected) this.#send();
       else this.#connect();
     });
@@ -140,16 +170,18 @@ export class SlmpClient {
       this.#metrics.lastEndCode=frame.readUInt16LE(9);
       clearTimeout(this.#readTimer);
       try {
-        const data=decodeResponse(frame,job.request);
+        const data=decodeResponse(frame,job.request,job.write);
         this.#request=undefined;
-        this.#metrics.successfulReads++;
+        if(job.write) this.#metrics.successfulWrites++;
+        else this.#metrics.successfulReads++;
         this.#metrics.lastError=null;
         job.resolve(data);
       } catch(error) {
         if(error.code!=='END_CODE') return this.#fail(error);
         this.#request=undefined;
         this.#metrics.errors++;
-        this.#metrics.failedReads++;
+        if(job.write) this.#metrics.failedWrites++;
+        else this.#metrics.failedReads++;
         this.#metrics.lastError=error.code;
         job.reject(error);
       }
@@ -165,7 +197,8 @@ export class SlmpClient {
     this.#metrics.state='disconnected';
     if(count) {
       this.#metrics.errors++;
-      if(this.#request) this.#metrics.failedReads++;
+      if(this.#request?.write) this.#metrics.failedWrites++;
+      else if(this.#request) this.#metrics.failedReads++;
       this.#metrics.lastError=error.code;
       if(error.code.endsWith('_TIMEOUT')) this.#metrics.timeouts++;
     }

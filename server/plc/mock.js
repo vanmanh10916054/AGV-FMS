@@ -17,7 +17,7 @@ export async function mockPlc(options={}) {
       pending=Buffer.concat([pending,chunk]);
       while(pending.length>=9) {
         const length=pending.readUInt16LE(7);
-        if(length!==12) return socket.destroy();
+        if(length<12||length>1932) return socket.destroy();
         if(pending.length<9+length) return;
         const request=pending.subarray(0,9+length);
         pending=pending.subarray(9+length);
@@ -37,11 +37,18 @@ export async function mockPlc(options={}) {
     const policy=options.respond?.(frame)??{};
     if(policy.drop) return;
     const bit=subcommand===1;
-    const valid=request.readUInt16LE(0)===0x0050&&command===0x0401&&[0,1].includes(subcommand)&&
+    const write=command===0x1401&&options.allowWrites===true;
+    const dataSize=bit?Math.ceil(count/2):count*2;
+    const valid=request.readUInt16LE(0)===0x0050&&(command===0x0401||write)&&
+      request.length===21+(write?dataSize:0)&&[0,1].includes(subcommand)&&
       family&&(!bit||devices[family].bit)&&count>0&&count<=(bit?maxRead.bit:maxRead.word);
     const endCode=valid?(policy.endCode??0):0xc059;
-    const payload=endCode?Buffer.alloc(0):Buffer.alloc(bit?Math.ceil(count/2):count*2);
-    if(!endCode) for(let i=0;i<count;i++) {
+    const payload=endCode||write?Buffer.alloc(0):Buffer.alloc(dataSize);
+    if(!endCode&&write&&!policy.ignoreWrite) for(let i=0;i<count;i++) {
+      if(bit) bits.set(family+(address+i),i%2?request[21+(i>>1)]&15:request[21+(i>>1)]>>4);
+      else words.set(family+(address+i),request.readUInt16LE(21+2*i));
+    }
+    if(!endCode&&!write) for(let i=0;i<count;i++) {
       if(bit) payload[i>>1]|=(bits.get(family+(address+i))??0)<<(i%2?0:4);
       else if(devices[family].bit) {
         let word=0;

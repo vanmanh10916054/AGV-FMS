@@ -37,6 +37,13 @@ export function installCommands(editor) {
   const commandInput=q('#cad-command-input');
   const extensions=new Map();
   const meters=value=>round(value*unitRatio(layout().cad.unit,'m'))+' m';
+  const directions={ArrowRight:0,ArrowUp:Math.PI/2,ArrowLeft:Math.PI,ArrowDown:-Math.PI/2};
+  function setDirection(key) {
+    if(!pending?.points.length||!['LINE','POLYLINE','ARC'].includes(pending.name)) return false;
+    pending.direction=directions[key];
+    commandInput.focus();
+    return true;
+  }
   let previousEntities,entityById=new Map();
   function entities() {return layout().cad.entities;}
   const selected=()=>{
@@ -421,9 +428,8 @@ export function installCommands(editor) {
   callbacks.key=event=>{
     if(event.key==='Escape') {event.preventDefault();clear();selectIds([]);canvas.overlay.focus();return;}
     const inField=event.target.closest('input,select,textarea');
-    const direction={ArrowRight:0,ArrowUp:Math.PI/2,ArrowLeft:Math.PI,ArrowDown:-Math.PI/2}[event.key];
-    if(direction!==undefined&&pending?.points.length&&['LINE','POLYLINE','ARC'].includes(pending.name)&&(!inField||event.target===commandInput)) {
-      event.preventDefault();pending.direction=direction;commandInput.focus();return;
+    if(Object.hasOwn(directions,event.key)&&(!inField||event.target===commandInput)&&setDirection(event.key)) {
+      event.preventDefault();return;
     }
     if(inField&&event.target!==commandInput) return;
     if(event.key==='Delete') {event.preventDefault();run('DELETE');}
@@ -449,6 +455,13 @@ export function installCommands(editor) {
     q('[data-ribbon=edit]').innerHTML=button('UNDO','Hoàn tác')+button('REDO','Làm lại')+renderGroup(edit);
     q('.cad-tools').insertAdjacentHTML('beforeend',button('SELECT','SEL','Chọn đối tượng')+
       Object.entries({...draw,...edit}).map(([name,[label,short]])=>button(name,short,label+' · '+name)).join(''));
+    q('.cad-status').insertAdjacentHTML('beforeend','<div class="cad-directions" aria-label="Hướng vẽ">'+
+      Object.entries({ArrowLeft:'←',ArrowUp:'↑',ArrowDown:'↓',ArrowRight:'→'}).map(([key,glyph])=>
+        '<button type="button" data-draw-direction="'+key+'" aria-label="Hướng '+glyph+'">'+glyph+'</button>').join('')+'</div>');
+    q('.cad-directions').onclick=event=>{
+      const key=event.target.dataset.drawDirection;
+      if(key&&!setDirection(key)) note('Chọn điểm đầu của LINE, POLYLINE hoặc ARC để chọn hướng.');
+    };
   }
   q('[data-ribbon=draw]').insertAdjacentHTML('beforeend',button('MEASURE','Đo khoảng cách'));
   const api={run,clear,commit,properties,selected,selectIds,patchEntities,atPoint,

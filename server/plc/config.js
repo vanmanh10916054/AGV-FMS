@@ -1,6 +1,7 @@
 import {BlockList,isIP} from 'node:net';
 import {connectionDefaults,dataTypes,signals} from '../../web/plc-model.js';
 import {parseDevice,buildRead} from '../slmp.js';
+import {writeRanges,memoryRequest} from './memory.js';
 import {HttpError,identifier,integer,requireInput} from '../validate.js';
 
 const range=(v,l,h)=>Number.isFinite(v)&&v>=l&&v<=h;
@@ -28,7 +29,7 @@ export function endpointPolicy(spec='') {
   };
 }
 export function requireEndpoint(allows,config) {
-  if(!allows(config.host,config.port)) throw new HttpError(403,'IP và cổng PLC chưa được máy chủ cho phép.');
+  if(!allows(config.host,config.port)) throw new HttpError(403,'Endpoint PLC phải là địa chỉ nội bộ hợp lệ theo chính sách mạng máy chủ.');
 }
 const bounds={
   port:[1,65535],network:[0,255],pc:[0,255],moduleIo:[0,65535],station:[0,255],
@@ -40,7 +41,8 @@ export function connectionInput(input) {
   requireInput(input&&typeof input==='object'&&!Array.isArray(input),'Cấu hình PLC không hợp lệ.');
   const config={...connectionDefaults};
   config.host=typeof input.host==='string'?input.host.trim():'';
-  requireInput(isIP(config.host)&&!config.host.includes('%'),'Dùng địa chỉ IP số của PLC.');
+  config.mode=input.mode??config.mode;
+  requireInput(config.mode==='simulation'&&!config.host||isIP(config.host)&&!config.host.includes('%'),'Dùng địa chỉ IP số của PLC.');
   for(const [key,[min,max]] of Object.entries(bounds)) {
     const value=input[key]??config[key];
     requireInput(integer(value,min,max),'Thông số '+key+' nằm ngoài giới hạn.');
@@ -48,14 +50,24 @@ export function connectionInput(input) {
   }
   requireInput(new Set([config.statusIdle,config.statusRunning,config.statusCharging,config.statusFault]).size===4,
     'Các mã trạng thái PLC phải khác nhau.');
-  config.mode=input.mode??config.mode;
   config.enabled=input.enabled??config.enabled;
-  config.standalone=input.standalone??false;
-  requireInput(['simulation','read-only'].includes(config.mode)&&typeof config.enabled==='boolean'&&typeof config.standalone==='boolean',
+  config.writeRegions=input.writeRegions??'';
+  requireInput(typeof config.writeRegions==='string'&&config.writeRegions.length<=700,'Vùng ghi PLC không hợp lệ.');
+  try {writeRanges(config.writeRegions);} catch {requireInput(false,'Nhập vùng ghi theo cú pháp D200-D220,R100,M50.');}
+  requireInput(input.handshakeAddress===undefined||typeof input.handshakeAddress==='string','Địa chỉ handshake không hợp lệ.');
+  config.handshakeAddress=input.handshakeAddress?.trim().toUpperCase()??'';
+  config.handshakeValue=input.handshakeValue??0;
+  if(config.handshakeAddress) {
+    const type=config.handshakeAddress.startsWith('M')?'BOOL':'UINT16';
+    requireInput(/^[DRM]/.test(config.handshakeAddress)&&integer(config.handshakeValue,0,type==='BOOL'?1:65535),
+      'Handshake cần địa chỉ D/R/M và giá trị sẵn sàng hợp lệ.');
+    memoryRequest({address:config.handshakeAddress,type});
+  }
+  requireInput(['simulation','read-only','read-write'].includes(config.mode)&&typeof config.enabled==='boolean',
     'Chế độ kết nối PLC không hợp lệ.');
   return config;
 }
-export const isStandaloneReal=config=>config?.standalone===true&&config.mode==='read-only';
+export const isReal=config=>['read-only','read-write'].includes(config?.mode);
 export function routing(config) {
   const {network,pc,moduleIo,station,monitoringTimer}=config;
   return {network,pc,moduleIo,station,monitoringTimer};
@@ -84,11 +96,14 @@ export function tagInput(input,id) {
   const interval=input.interval??signals[signal][1],scale=input.scale??1,offset=input.offset??0;
   const wordOrder=input.wordOrder??'low-high',enabled=input.enabled??true;
   const unit=input.unit??'',description=input.description??'',low=input.low??null,high=input.high??null;
+  const access=input.access??'read-only';
+  requireInput(access==='read-only'||access==='read-write'&&['D','R','M'].includes(device.family)&&device.bit===undefined&&
+    (device.family==='M'||input.type!=='BOOL'),'Chỉ cho phép ghi tag D/R dạng word hoặc bit nội M.');
   requireInput(integer(interval,100,60000)&&range(scale,-1e9,1e9)&&range(offset,-1e12,1e12)&&
     ['low-high','high-low'].includes(wordOrder)&&typeof enabled==='boolean'&&text(unit,32)&&text(description,500)&&
     (low===null||range(low,-1e12,1e12))&&(high===null||range(high,-1e12,1e12))&&
     (low===null||high===null||low<=high),'Thông số chuyển đổi, chu kỳ hoặc ngưỡng tag không hợp lệ.');
-  return {id,name:input.name.trim(),address:device.text,type:input.type,signal,interval,scale,offset,wordOrder,enabled,
+  return {id,name:input.name.trim(),address:device.text,type:input.type,signal,interval,scale,offset,wordOrder,enabled,access,
     unit,description,low,high};
 }
 export function decodeTag(tag,device,values,index) {

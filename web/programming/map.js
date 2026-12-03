@@ -1,5 +1,5 @@
 import {createCanvas} from '../cad/canvas.js';
-import {makeDrawing,point,sub,distance,invertY} from '../cad/model.js';
+import {makeDrawing,point,sub,distance,invertY,unitRatio} from '../cad/model.js';
 import {escape as e} from '../ui.js';
 import {formatUID} from './model.js';
 import {mergeReference,nearestReference} from '../cad/reference.js';
@@ -8,10 +8,10 @@ import {objectSnap,snapModes} from '../cad/edit.js';
 export function mountProgrammingMap(host,initial,options={}) {
   let model=makeDrawing(initial);
   let hidden=new Set(),layout=model,cards=[],steps=[],paths=[],selected,draft,gesture,position,animation,reference;
-  let realtime=[],illustrations=[],verifiedPaths=[],highlights=new Set(),referenceVisibility=new Map();
+  let simulation,candidatePaths=[],realtime=[],illustrations=[],verifiedPaths=[],highlights=new Set(),referenceVisibility=new Map();
   const settings={grid:true,snap:false,osnap:'',graph:true,names:false,numbers:true,uids:false,hex:false};
   host.innerHTML='<div class="program-map-toolbar">'+
-    '<button type="button" data-zoom="fit">Vừa khung</button><button type="button" data-zoom="in">+</button><button type="button" data-zoom="out">−</button>'+
+    '<button type="button" data-map-full>Toàn màn hình</button><button type="button" data-zoom="fit">Vừa khung</button><button type="button" data-zoom="in">+</button><button type="button" data-zoom="out">−</button>'+
     Object.entries({grid:'Lưới',snap:'Bắt lưới',names:'Tên',numbers:'Số thẻ',uids:'UID',hex:'HEX'}).map(([key,label])=>
       '<label><input type="checkbox" data-map-flag="'+key+'"'+(settings[key]?' checked':'')+'>'+label+'</label>').join('')+
     '<label>Object Snap<select data-map-osnap><option value="">Tắt</option>'+
@@ -19,6 +19,14 @@ export function mountProgrammingMap(host,initial,options={}) {
     '</select></label><details><summary>Layer</summary><div class="program-layers"></div></details></div>'+
     '<div class="cad-stage program-stage"><canvas class="cad-scene" aria-hidden="true"></canvas>'+
       '<canvas class="cad-input" aria-label="Mặt bằng và điểm RFID" tabindex="0"></canvas></div>';
+  host.classList.add('map-shell');
+  const full=host.querySelector('[data-map-full]');
+  function toggleFull() {
+    const active=host.classList.toggle('map-expanded');full.textContent=active?'Thoát toàn màn hình':'Toàn màn hình';
+    full.setAttribute('aria-pressed',String(active));
+  }
+  full.onclick=toggleFull;
+  host.addEventListener('keydown',event=>{if(event.key==='Escape'&&host.classList.contains('map-expanded'))toggleFull();});
   const layers=host.querySelector('.program-layers');
   function redrawLayers() {
     layers.innerHTML=layout.cad.layers.map(layer=>'<label><input type="checkbox" data-map-layer="'+e(layer.id)+'"'+
@@ -40,11 +48,11 @@ export function mountProgrammingMap(host,initial,options={}) {
     const stepsByCard=new Map();
     for(const [index,step] of steps.entries()) {
       if(!stepsByCard.has(step.rfidId)) stepsByCard.set(step.rfidId,[]);
-      stepsByCard.get(step.rfidId).push((index+1)+'/'+step.action);
+      stepsByCard.get(step.rfidId).push((index+1)+'/'+(step.action??'—'));
     }
     return {...settings,arrows:false,reference,
       vehicles:layout.cad.layers.find(layer=>layer.id==='AGV_REALTIME')?.visible===false?[]:realtime,
-      illustrationPaths:illustrations,verifiedPaths,directions:options.directions,
+      illustrationPaths:illustrations,verifiedPaths,candidatePaths,directions:options.directions,
       route:position?{target:position}:undefined,
       programPaths:paths,programMarkers:cards.filter(cardVisible).map(card=>{
       const value=effective(card),numbers=stepsByCard.get(card.id);
@@ -132,46 +140,45 @@ export function mountProgrammingMap(host,initial,options={}) {
   });
   hidden=new Set(model.cad.layers.filter(layer=>!layer.visible).map(layer=>layer.id));
   redrawLayers();
-  function simulate(lines) {
-    cancelAnimationFrame(animation);
-    if(!lines.length) {position=undefined;canvas.paintOverlay();return;}
-    const spans=[];
-    let total=0;
-    for(const line of lines) for(let i=1;i<line.length;i++) {
-      const length=distance(line[i-1],line[i]);
-      if(!length) continue;
-      spans.push({a:line[i-1],b:line[i],offset:total,length});
-      total+=length;
+  function stop(){cancelAnimationFrame(animation);simulation=undefined;position=undefined;canvas.paintOverlay();}
+  function pause(){if(simulation){cancelAnimationFrame(animation);simulation.paused=true;}}
+  function simulate(legs,speed,onStep) {
+    if(simulation?.paused) {simulation.paused=false;simulation.speed=speed;simulation.last=performance.now();animation=requestAnimationFrame(frame);return;}
+    stop();const spans=[];let total=0;
+    for(const leg of legs) for(let i=1;i<leg.points.length;i++){
+      const a=leg.points[i-1],b=leg.points[i],length=distance(a,b);if(!length)continue;
+      spans.push({a,b,length,offset:total,sequence:leg.sequence});total+=length;
     }
-    if(!spans.length) return;
-    const duration=Math.min(10000,Math.max(1000,total*10)),start=performance.now();
-    function frame(now) {
-      const amount=Math.min(1,(now-start)/duration)*total;
-      const span=spans.find(item=>amount<=item.offset+item.length)??spans.at(-1);
-      const ratio=(amount-span.offset)/span.length;
-      position=point(span.a.x+(span.b.x-span.a.x)*ratio,span.a.y+(span.b.y-span.a.y)*ratio);
-      canvas.paintOverlay();
-      if(amount<total) animation=requestAnimationFrame(frame);
-    }
-    animation=requestAnimationFrame(frame);
+    if(!spans.length)return;
+    simulation={spans,total,onStep,speed,travelled:0,last:performance.now(),sequence:1,paused:false};
+    onStep(1);animation=requestAnimationFrame(frame);
+  }
+  function frame(now) {
+    const run=simulation;if(!run||run.paused)return;
+    run.travelled=Math.min(run.total,run.travelled+(now-run.last)*run.speed*unitRatio('m',layout.cad.unit)/1000);run.last=now;
+    const span=run.spans.find(item=>run.travelled<=item.offset+item.length)??run.spans.at(-1);
+    const ratio=(run.travelled-span.offset)/span.length;
+    position=point(span.a.x+(span.b.x-span.a.x)*ratio,span.a.y+(span.b.y-span.a.y)*ratio);
+    const sequence=ratio>=.999?span.sequence:span.sequence-1;
+    if(sequence!==run.sequence){run.sequence=sequence;run.onStep(sequence);}
+    canvas.paintOverlay();
+    if(run.travelled<run.total) animation=requestAnimationFrame(frame);else simulation=undefined;
   }
   return {updateModel, cards(value){
-    const initial=!cards.length&&value.length>0;
     cards=value;
-    if(initial) canvas.fit();
-    else canvas.paintOverlay();
+    canvas.paintOverlay();
   },
     reference(value,fit=true){
       if(reference!==value) referenceVisibility=new Map();
       reference?.render?.task.cancel();reference=value;applyLayers();redrawLayers();if(fit) canvas.fit();
     },
-    route(value,newPaths,illustration=[]){cancelAnimationFrame(animation);position=undefined;steps=value;paths=newPaths;illustrations=illustration;canvas.paintOverlay();},
+    route(value,newPaths,illustration=[]){stop();steps=value;paths=newPaths;illustrations=illustration;canvas.paintOverlay();},
     live(vehicles,routePaths,uids,verified=[]){
       realtime=vehicles;illustrations=routePaths;verifiedPaths=verified;highlights=new Set(uids);canvas.paintOverlay();
     },
     select(id){selected=id;if(draft?.id!==id) draft=undefined;canvas.paintOverlay();},
     preview(value){draft=value;canvas.paintOverlay();},
     center(card){canvas.center(invertY(card));},scale:canvas.scale,
-    simulate,dispose(){reference?.render?.task.cancel();cancelAnimationFrame(animation);canvas.dispose();}
+    simulate,pause,stop,candidates(value){candidatePaths=value;canvas.paintOverlay();},dispose(){reference?.render?.task.cancel();cancelAnimationFrame(animation);canvas.dispose();}
   };
 }

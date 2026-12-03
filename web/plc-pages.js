@@ -35,9 +35,33 @@ const connectionNumbers={
   statusCharging:'Mã sạc',statusFault:'Mã lỗi'
 };
 
+function mountVehicleAdmin(host,ctx) {
+  if(!ctx.can('admin')) {host.innerHTML=note('Cần quyền quản trị tại nhà máy này.');return {};}
+  const q=selector=>host.querySelector(selector);
+  let dead=false;
+  const points=option('','Điểm mặc định')+ctx.state.layout.nodes.map(point=>option(point.id,point.label||point.id)).join('');
+  host.innerHTML=panel('Thêm AGV','agv',body(form('plc-vehicle-form',field('id','Mã AGV','text','required maxlength="64"')+
+    field('name','Tên hiển thị','text','required maxlength="100"')+select('node','Điểm xuất phát mô phỏng',points)+
+    field('battery','Pin mô phỏng (%)','number','required min="0" max="100" value="80"')+submit('Thêm AGV'))))+
+    panel('AGV tại nhà máy','agv','<div id="admin-vehicles"></div>',link('plc','Kết nối PLC'));
+  async function load() {
+    const vehicles=await ctx.api('/vehicles');if(dead)return;
+    q('#admin-vehicles').innerHTML=table(['Mã','Tên','Điểm mô phỏng'],vehicles.map(row=>[
+      e(row.id),e(row.name),emptyDash(row.initial_node)
+    ]),'Chưa có AGV.');
+  }
+  ctx.form('plc-vehicle-form',async(data,element)=>{
+    await ctx.api('/vehicles','POST',{...data,battery:Number(data.battery)});
+    element.reset();await load();ctx.notify('Đã thêm AGV.');
+  });
+  void ctx.run(load);
+  return {dispose(){dead=true;}};
+}
+
 export function mountPlcSettings(route,host,ctx) {
   const q=selector=>host.querySelector(selector);
-  let dead=false,vehicles=[],tags=[],templates=[],operation=0;
+  let dead=false,vehicles=[],tags=[],templates=[],operation=0,update;
+  if(route==='vehicles') return mountVehicleAdmin(host,ctx);
   const assign=async()=>{
     const data=await ctx.api('/plc/connections');
     if(!dead) vehicles=data;
@@ -48,20 +72,21 @@ export function mountPlcSettings(route,host,ctx) {
   }
   const run=action=>ctx.run(async()=>{if(!dead) await action();});
   if(route==='plc') {
-    const targetOptions=option('','Điểm mặc định')+ctx.state.layout.nodes.map(point=>option(point.id,point.label||point.id)).join('');
-    host.innerHTML=(ctx.can('admin')?panel('Thêm AGV','agv',body(form('plc-vehicle-form',field('id','Mã AGV','text','required maxlength="64"')+
-      field('name','Tên hiển thị','text','required maxlength="100"')+select('node','Điểm xuất phát mô phỏng',targetOptions)+
-      field('battery','Pin mô phỏng (%)','number','required min="0" max="100" value="80"')+submit('Thêm AGV')))):'')+
-      panel('Kết nối TCP Binary 3E','plc',body('<div class="stack">'+note('Khai báo IP và cổng trong danh sách được phép. Lưu ít nhất một tag đang bật trước khi thử kết nối. '+ 
-      'Có thể bật PLC thật riêng cho AGV khi nhà máy đang mô phỏng. Hãy kiểm tra tải với chu kỳ dài trước khi giảm.')+
-      form('plc-connection-form',select('vehicle','AGV',vehicleOptions([]),'required')+field('host','Địa chỉ IP','text','required maxlength="45"')+
+    host.innerHTML=panel('Kết nối SLMP TCP Binary 3E','plc',body('<div class="stack">'+
+      form('plc-connection-form',select('vehicle','AGV',vehicleOptions([]),'required')+field('host','Địa chỉ IP','text','maxlength="45"')+
         Object.entries(connectionNumbers).map(([name,label])=>field(name,label,'number','required')).join('')+
         select('mode','Chế độ AGV',option('read-only','Real Read Only')+option('simulation','Simulation')+
-          '<option value="real-write" disabled>Real Read/Write · khóa</option>')+
-        toggle('enabled','Bật kết nối')+toggle('standalone','PLC thật riêng cho AGV này')+
+          option('read-write','Real Read/Write'))+
+        toggle('enabled','Bật kết nối')+
+        (ctx.can('plc_write')?field('writeRegions','Vùng ghi đã xác nhận','text','maxlength="700" placeholder="D200-D220,R100,M50"')+
+          field('handshakeAddress','Địa chỉ PLC báo sẵn sàng (tùy chọn)','text','maxlength="9"')+
+          field('handshakeValue','Giá trị sẵn sàng','number','min="0" max="65535" step="1"'):'')+
         submit('Lưu kết nối')+'<button id="plc-test-tcp" type="button">Kiểm tra TCP</button>'+
-        '<button id="plc-test" type="button">Kiểm tra SLMP</button><button id="plc-delete" class="danger" type="button">Xóa kết nối</button>')+
-      '<p id="plc-result" aria-live="polite" class="muted"></p></div>'),badge('Chỉ đọc','teal'))+
+        '<button id="plc-test" type="button">Kiểm tra SLMP</button>'+
+        Object.entries({connect:'Kết nối',disconnect:'Ngắt kết nối',reconnect:'Kết nối lại'}).map(([id,label])=>
+          '<button data-plc-operation="'+id+'" type="button">'+label+'</button>').join('')+
+        '<button id="plc-delete" class="danger" type="button">Xóa kết nối</button>')+
+      '<p id="plc-result" aria-live="polite" class="muted"></p><p id="plc-current-state" class="muted"></p></div>'))+
       panel('Kết nối theo AGV','agv','<div id="plc-connections"></div>',link('tags','Quản lý tag'));
     const editor=q('#plc-connection-form');
     const selection=editor.elements.namedItem('vehicle');
@@ -69,10 +94,10 @@ export function mountPlcSettings(route,host,ctx) {
       if(dead) return;
       const value=selection.value;
       selection.innerHTML=vehicleOptions(vehicles);selection.value=value;
-      q('#plc-connections').innerHTML=table(['AGV','IP','TCP','Chế độ','Bật','Danh sách IP/cổng'],vehicles.map(({id,config,approved})=>[
+      q('#plc-connections').innerHTML=table(['AGV','IP','TCP','Chế độ','Bật','Endpoint'],vehicles.map(({id,config,approved})=>[
         '<button type="button" data-conn="'+e(id)+'">'+e(id)+'</button>',emptyDash(config?.host),emptyDash(config?.port),
-        config?config.mode==='read-only'?(config.standalone?'PLC thật riêng':'Theo nhà máy'):'Mô phỏng':'—',config?.enabled?badge('Có','green'):'—',
-        config?badge(approved?'Được phép':'Chưa được phép',approved?'green':'amber'):'—'
+        config?.mode==='read-write'?'Real Read/Write':config?.mode==='read-only'?'Real Read Only':'Mô phỏng',config?.enabled?badge('Có','green'):'—',
+        config?.host?badge(approved?'Nội bộ':'Ngoài chính sách mạng',approved?'green':'amber'):'—'
       ]),'Chưa có AGV.');
     }
     function loadEditor() {
@@ -81,6 +106,7 @@ export function mountPlcSettings(route,host,ctx) {
       q('#plc-test').disabled=!saved;
       q('#plc-test-tcp').disabled=!saved;
       q('#plc-delete').disabled=!saved;
+      for(const button of host.querySelectorAll('[data-plc-operation]')) button.disabled=!saved;
       q('#plc-result').textContent='';
     }
     selection.onchange=loadEditor;
@@ -89,14 +115,27 @@ export function mountPlcSettings(route,host,ctx) {
       if(!id) return;
       selection.value=id;loadEditor();
     };
-    ctx.form('plc-vehicle-form',async(data,element)=>{
-      await ctx.api('/vehicles','POST',{...data,battery:Number(data.battery)});
-      element.reset();await assign();draw();selection.value=data.id;loadEditor();
-      ctx.notify('Đã thêm AGV.');
+    for(const button of host.querySelectorAll('[data-plc-operation]')) button.onclick=()=>run(async()=>{
+      const id=selection.value;
+      await ctx.api(connectionPath(id)+'/'+button.dataset.plcOperation,'POST');
+      await assign();draw();loadEditor();ctx.notify('Đã cập nhật kết nối.');
+    });
+    const statePanel=refreshPanel(ctx,async alive=>{
+      if(!selection.value)return;
+      const id=selection.value,{vehicles}=await ctx.api('/plc/diagnostics');
+      if(!alive()||selection.value!==id) return;
+      const row=vehicles.find(item=>item.id===id);
+      q('#plc-current-state').textContent=row?[
+        statusCodes[row.state]??row.state,row.quality??'—',row.lastGood?'SLMP đã phản hồi':'SLMP chưa có phản hồi',
+        'End Code '+endCode(row.lastEndCode),(row.responseMs??'—')+' ms','Timeout '+(row.timeouts??0),
+        row.lastError??'','Cập nhật '+shortDate(row.lastGood)
+      ].filter(Boolean).join(' · '):'';
     });
     ctx.form('plc-connection-form',async(data,element,bits)=>{
       const {vehicle,host,mode}=data;
-      const config={host,mode,enabled:bits.has('enabled'),standalone:bits.has('standalone')};
+      const config={host,mode,enabled:bits.has('enabled')};
+      if(ctx.can('plc_write')) Object.assign(config,{writeRegions:data.writeRegions,handshakeAddress:data.handshakeAddress,
+        handshakeValue:Number(data.handshakeValue)});
       for(const key of Object.keys(connectionNumbers)) config[key]=Number(data[key]);
       await ctx.api(connectionPath(vehicle),'PUT',config);
       await assign();draw();
@@ -110,7 +149,7 @@ export function mountPlcSettings(route,host,ctx) {
       try {
         const result=await ctx.api(connectionPath(id)+'/test'+(tcp?'?protocol=tcp':''),'POST');
         if(!dead&&selection.value===id) q('#plc-result').textContent=
-          (tcp?'TCP '+(result.ok?'kết nối thành công':result.lastError??'thất bại')+' · '+(result.responseMs??'—')+' ms':
+          (tcp?'TCP '+(result.ok?(result.existing?'đang kết nối':'kết nối thành công'):result.lastError??'thất bại')+' · '+(result.responseMs??'—')+' ms':
           (result.ok?'Đọc thành công':'Đọc thất bại')+' · '+(result.responseMs??'—')+' ms · End code '+endCode(result.lastEndCode))+
           (result.d20===undefined?'':' · D20 = '+result.d20);
       } catch(error) {
@@ -124,6 +163,7 @@ export function mountPlcSettings(route,host,ctx) {
       await ctx.api(connectionPath(id),'DELETE');await assign();draw();loadEditor();ctx.notify('Đã xóa kết nối.');
     });
     loadEditor();void run(async()=>{await assign();draw();});
+    return {dispose(){dead=true;statePanel.dispose();}};
   } else {
     const signalOptions=Object.entries(signals).map(([value,[label]])=>option(value,label)).join('');
     host.innerHTML=panel('Tag Manager','plc',body('<div class="stack">'+
@@ -131,6 +171,7 @@ export function mountPlcSettings(route,host,ctx) {
       form('tag-form',field('id','Mã tag','text','required maxlength="64"')+field('name','Tên tag','text','required maxlength="100"')+
         field('address','Địa chỉ PLC','text','required maxlength="20"')+select('signal','Tín hiệu',signalOptions)+
         select('type','Kiểu dữ liệu',dataTypes.map(value=>option(value)).join(''))+
+        select('access','Quyền tag',option('read-only','Chỉ đọc')+option('read-write','Đọc và ghi'))+
         select('wordOrder','Thứ tự Word',option('low-high','Low → High')+option('high-low','High → Low'))+
         field('scale','Scale','number','required step="any"')+field('offset','Offset','number','required step="any"')+
         field('interval','Chu kỳ đọc (ms)','number','min="100" max="60000" placeholder="Theo tín hiệu"')+
@@ -144,15 +185,20 @@ export function mountPlcSettings(route,host,ctx) {
         '<fieldset><legend>AGV nhận mẫu</legend><div id="tag-template-vehicles" class="inline-checks"></div></fieldset>'+
         submit('Áp dụng mẫu')+'<button id="tag-template-delete" type="button" class="danger">Xóa mẫu</button>')+'</div>'));
     const selection=q('[name=tag-vehicle]');
+    let currentVehicles=ctx.state.vehicles;
+    update=state=>{currentVehicles=state.vehicles;drawTags();};
     const editor=q('#tag-form');
-    const reset=()=>{editor.reset();populate(editor,{signal:'custom',type:'UINT16',scale:1,offset:0,enabled:true});
+    const reset=()=>{editor.reset();populate(editor,{signal:'custom',type:'UINT16',access:'read-only',scale:1,offset:0,enabled:true});
       editor.elements.interval.placeholder=signals.custom[1];};
     function drawTags() {
       if(dead) return;
-      q('#plc-tags').innerHTML=table(['Mã tag','Tên','Địa chỉ','Kiểu','Tín hiệu','Chu kỳ','Ngưỡng','Thao tác'],tags.map(tag=>[
-        e(tag.id),e(tag.name),e(tag.address),e(tag.type),e(signals[tag.signal]?.[0]),e(tag.interval)+' ms',
-        emptyDash(tag.low)+' / '+emptyDash(tag.high),
-        '<button type="button" data-tag-edit="'+e(tag.id)+'">Sửa</button> <button type="button" class="danger" data-tag-del="'+e(tag.id)+'">Xóa</button>'
+      const samples=new Map(currentVehicles.find(row=>row.id===selection.value)?.telemetry?.map(sample=>[sample.id,sample]));
+      q('#plc-tags').innerHTML=table(['Tên','Địa chỉ','Kiểu','Tín hiệu','Chu kỳ','Quyền','Giá trị','Cập nhật','Chất lượng','Thao tác'],tags.map(tag=>[
+        e(tag.name),e(tag.address),e(tag.type),e(signals[tag.signal]?.[0]),e(tag.interval)+' ms',
+        e(tag.access==='read-write'?'Đọc/ghi':'Chỉ đọc'),number(samples.get(tag.id)?.value),rowTime(samples.get(tag.id)?.timestamp),
+        tag.enabled?badge(samples.get(tag.id)?.quality??'BAD',qualities[samples.get(tag.id)?.quality]??'gray'):'Đã tắt',
+        '<button type="button" data-tag-edit="'+e(tag.id)+'">Sửa</button> <button type="button" class="danger" data-tag-del="'+e(tag.id)+'">Xóa</button>'+ (tag.enabled&&tag.access==='read-write'&&ctx.can('plc_write')?
+          ' <button type="button" data-tag-write="'+e(tag.id)+'">Ghi</button>':'')
       ]),selection.value?'Chưa có tag.':'Chọn AGV để mở danh sách tag.');
     }
     async function loadTags() {
@@ -179,7 +225,18 @@ export function mountPlcSettings(route,host,ctx) {
     q('#plc-tags').onclick=event=>{
       const edit=event.target.closest('[data-tag-edit]')?.dataset.tagEdit;
       const del=event.target.closest('[data-tag-del]')?.dataset.tagDel;
-      if(edit) populate(editor,tags.find(tag=>tag.id===edit));
+      if(edit) populate(editor,{access:'read-only',...tags.find(tag=>tag.id===edit)});
+      const write=event.target.closest('[data-tag-write]')?.dataset.tagWrite;
+      if(write) void run(async()=>{
+        const tag=tags.find(item=>item.id===write),target=selection.value;
+        const raw=window.prompt('Giá trị PLC thô cho '+tag.address+(tag.type==='BOOL'?' (0 hoặc 1)':''));
+        if(raw===null) return;
+        const value=Number(raw);
+        if(!raw.trim()||!Number.isFinite(value)||tag.type==='BOOL'&&![0,1].includes(value)) throw Error('Giá trị không hợp lệ.');
+        if(!confirm('Ghi '+value+' vào '+tag.address+' của '+target+'?')) return;
+        const result=await ctx.api(toTagPath(target,write)+'/write','POST',{value:tag.type==='BOOL'?Boolean(value):value,confirm:true});
+        ctx.notify(result.status==='verified'?'Đã ghi và đọc lại.':'Kết quả ghi: '+result.status,result.status!=='verified');
+      });
       if(del) void run(async()=>{
         if(!confirm('Xóa tag '+del+'?')) return;
         await ctx.api(toTagPath(selection.value,del),'DELETE');await loadTags();
@@ -218,7 +275,7 @@ export function mountPlcSettings(route,host,ctx) {
       drawTags();
     });
   }
-  return {dispose(){dead=true;}};
+  return {update,dispose(){dead=true;}};
 }
 
 export function positionLabel(vehicle) {
@@ -318,12 +375,15 @@ export function mountPlcJournal(route,host,ctx) {
       const signature=JSON.stringify(payload);
       if(signature===last) return;
       last=signature;
-      q('#plc-diagnostics').innerHTML=table(['AGV','IP','Cổng','Nguồn','TCP','Phản hồi (ms)','Đọc thành công','Đọc lỗi','Timeout','Reconnect',
-        'End code','Mẫu gần nhất','Lỗi gần nhất'],payload.vehicles.map(row=>[
-        e(row.id),emptyDash(row.host),emptyDash(row.port),e({online:'Online',offline:'Offline',stale:'Stale',simulation:'Simulation'}[row.quality]??'—'),
+      q('#plc-diagnostics').innerHTML=table(['AGV','IP','Cổng','Nguồn','Chất lượng','TCP','SLMP','Phản hồi (ms)','Đọc OK','Đọc lỗi','Ghi OK','Ghi lỗi','Timeout','Reconnect',
+        'End code','Mẫu gần nhất','Cập nhật','Lỗi gần nhất'],payload.vehicles.map(row=>[
+        e(row.id),emptyDash(row.host),emptyDash(row.port),e(row.mode==='simulation'?'Simulation':'Real'),e({online:'Online',offline:'Offline',stale:'Stale',simulation:'Simulation'}[row.quality]??'—'),
         badge(statusCodes[row.state]??row.state,row.state==='connected'?'green':row.state==='waiting'?'amber':'gray'),
-        number(row.responseMs,1),emptyDash(row.successfulReads),emptyDash(row.failedReads),emptyDash(row.timeouts),emptyDash(row.reconnects),
-        endCode(row.lastEndCode),rowTime(row.lastGood),e(eventNames[row.lastError]??row.lastError??'—')
+        badge(row.slmpConnected?'Đã xác nhận':'Chưa xác nhận',row.slmpConnected?'green':'gray'),
+        number(row.responseMs,1),emptyDash(row.successfulReads),emptyDash(row.failedReads),emptyDash(row.successfulWrites),
+        emptyDash(row.failedWrites),emptyDash(row.timeouts),emptyDash(row.reconnects),
+        endCode(row.lastEndCode),row.lastSample?e(row.lastSample.tag+' = '+(row.lastSample.value??'—')):'—',
+        rowTime(row.lastUpdate??row.lastGood),e(eventNames[row.lastError]??row.lastError??'—')
       ]),'Nhà máy chưa có AGV.');
       q('#plc-events').innerHTML=table(['Thời điểm','AGV','Sự kiện','End code'],payload.events.map(event=>[
         rowTime(event.occurred_at),e(event.vehicle_id),e(eventNames[event.code]??event.code),endCode(event.end_code)

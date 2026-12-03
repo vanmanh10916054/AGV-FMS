@@ -149,14 +149,12 @@ export function createApi(db, runtime, secret, authenticate,plcService,mock) {
   api.get('/f/:f/state', scope('viewer', async (req, res, factory) => {
     const summary = req.query.summary === '1';
     const {rows: [data]} = await db.query(`
-      SELECT f.mode,f.speed,l.revision,CASE WHEN $2 THEN NULL ELSE l.body END AS layout,
-      (SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.id::bigint DESC),'[]') FROM
-        (SELECT id::text,factory,target,status,assignment-'motion' AS assignment,created,kind,vehicle
-        FROM tasks WHERE factory=$1 ORDER BY tasks.id DESC LIMIT 100) t) AS tasks
+      SELECT f.mode,f.speed,l.revision,CASE WHEN $2 THEN NULL ELSE l.body END AS layout
       FROM factories f JOIN layouts l ON l.factory=f.code WHERE f.code=$1
     `, [factory, summary]);
     const drawing=await publishedDrawing(db,factory);
-    res.json({...data, drawing, ...runtime.snapshot(factory, data.mode)});
+    res.json({...data, drawing,
+      ...runtime.snapshot(factory, data.mode)});
   }));
 
   registerCadApi(api,scope,db);
@@ -169,34 +167,6 @@ export function createApi(db, runtime, secret, authenticate,plcService,mock) {
   api.put('/f/:f/layout', scope('engineer', async (req, res, factory) => {
     const revision = await updateLegacyLayout(db,factory,req.body,req.get('If-Match'),req.user.username);
     res.set('ETag', '"' + revision + '"').sendStatus(204);
-  }));
-
-  api.post('/f/:f/tasks', scope('operator', async (req, res, factory) => {
-    const {target, kind = 'transport', vehicle = null} = req.body ?? {};
-    requireInput(['transport','charge'].includes(kind) && (vehicle === null || identifier(vehicle)));
-    await transaction(db, async client => {
-      const settings = await factoryLock(client, factory);
-      if (settings.mode !== 'simulation') reject(409, 'Tạo nhiệm vụ chỉ khả dụng trong chế độ mô phỏng.');
-      const {body} = await getLayout(client, factory);
-      const point = body.nodes.find(node => node.id === target);
-      requireInput(point && (kind !== 'charge' || point.type === 'charger'), 'Đích nhiệm vụ không hợp lệ.');
-      if (vehicle) requireInput((await client.query(`SELECT 1 FROM vehicles v LEFT JOIN plc_connections c ON
-        c.factory_id=v.factory AND c.vehicle_id=v.id WHERE v.factory=$1 AND v.id=$2 AND
-        NOT COALESCE(c.config @> '{"mode":"read-only","standalone":true}',false)`, [factory, vehicle])).rowCount,
-        'AGV không thuộc nhà máy này hoặc đang ở chế độ PLC chỉ đọc.');
-      await client.query('INSERT INTO tasks(factory,target,kind,vehicle) VALUES($1,$2,$3,$4)', [factory, target, kind, vehicle]);
-    });
-    res.sendStatus(201);
-  }));
-  api.post('/f/:f/tasks/:id/cancel', scope('operator', async (req, res, factory) => {
-    requireInput(/^\d{1,18}$/.test(req.params.id));
-    await transaction(db, async client => {
-      await factoryLock(client, factory);
-      const result = await client.query("UPDATE tasks SET status='cancelled' WHERE factory=$1 AND id=$2 AND status='queued'",
-        [factory, req.params.id]);
-      if (!result.rowCount) reject(409, 'Chỉ hủy được nhiệm vụ đang chờ.');
-    });
-    res.sendStatus(204);
   }));
 
   api.get('/f/:f/faults', scope('viewer', async (req, res, factory) => {
@@ -212,13 +182,13 @@ export function createApi(db, runtime, secret, authenticate,plcService,mock) {
 
   api.get('/f/:f/vehicles', scope('admin', async (req, res, factory) => {
     const {rows} = await db.query('SELECT id,name,initial_node,plc FROM vehicles WHERE factory=$1 ORDER BY id', [factory]);
-    res.json(rows.map(row => ({...row, approved: Boolean(row.plc&&plcService.allows(row.plc.host,row.plc.port))})));
+    res.json(rows.map(row => ({...row, approved: Boolean(row.plc&&plcService.allows(row.plc.host,row.plc.port,factory,row.id))})));
   }));
   api.post('/f/:f/vehicles', scope('admin', async (req, res, factory) => {
     const {id, name, node, battery = 80, plc = null} = req.body ?? {};
     requireInput(identifier(id) && textField(name) && integer(battery, 0, 100), 'Kiểm tra mã xe, tên và mức pin.');
     const config = plc === null ? null : plcConfig(plc);
-    if(config) requireEndpoint(plcService.allows,config);
+    if(config) requireEndpoint((host,port)=>plcService.allows(host,port,factory,id),config);
     await transaction(db, async client => {
       await factoryLock(client, factory);
       const {body} = await getLayout(client, factory);
@@ -232,7 +202,7 @@ export function createApi(db, runtime, secret, authenticate,plcService,mock) {
   }));
   api.put('/f/:f/vehicles/:id/plc', scope('plc_config', async (req, res, factory) => {
     const config = plcConfig(req.body);
-    requireEndpoint(plcService.allows,config);
+    requireEndpoint((host,port)=>plcService.allows(host,port,factory,req.params.id),config);
     await transaction(db, async client => {
       await factoryLock(client, factory);
       const result = await client.query('UPDATE vehicles SET plc=$3 WHERE factory=$1 AND id=$2', [factory, req.params.id, config]);
@@ -249,24 +219,12 @@ export function createApi(db, runtime, secret, authenticate,plcService,mock) {
 
   api.put('/f/:f/settings', scope('admin', async (req, res, factory) => {
     const {name, mode, speed} = req.body ?? {};
-    requireInput(textField(name) && ['simulation','read-only'].includes(mode) && integer(speed, 20, 250),
-      'Kiểm tra tên, chế độ và tốc độ (20–250).');
+    requireInput(textField(name) && (mode===undefined||['simulation','read-only'].includes(mode)) && integer(speed, 20, 250),
+      'Kiểm tra tên và tốc độ (20–250).');
     await transaction(db, async client => {
       const current = await factoryLock(client, factory);
-      if (mode !== current.mode) {
-        const pending = await client.query("SELECT 1 FROM tasks WHERE factory=$1 AND status='simulated_assigned' LIMIT 1", [factory]);
-        if (pending.rowCount) reject(409, 'Chờ các xe hoàn thành nhiệm vụ trước khi đổi chế độ.');
-        if (mode === 'read-only') {
-          if(!plcService.readEnabled) reject(409,'Máy chủ đang đặt PLC_MODE=simulation.');
-          const {rows} = await client.query('SELECT config FROM plc_connections WHERE factory_id=$1', [factory]);
-          if (!rows.some(({config}) => config.enabled && config.mode==='read-only' && plcService.allows(config.host,config.port))) {
-            reject(409, 'Cần ít nhất một kết nối PLC chỉ đọc được bật và có IP/cổng được phép.');
-          }
-        } else await client.query('UPDATE fault_log SET cleared=now() WHERE factory=$1 AND cleared IS NULL', [factory]);
-      }
-      await client.query('UPDATE factories SET name=$2,mode=$3,speed=$4 WHERE code=$1', [factory, name.trim(), mode, speed]);
+      await client.query('UPDATE factories SET name=$2,mode=$3,speed=$4 WHERE code=$1', [factory, name.trim(), mode??current.mode, speed]);
     });
-    plcService.changed?.(factory);
     res.sendStatus(204);
   }));
 

@@ -59,6 +59,7 @@ export async function migrateRoutes(db) {
       );
       CREATE INDEX IF NOT EXISTS route_audit_factory_time ON route_audit_logs(factory_id,created_at DESC,audit_id DESC)
     `);
+    await client.query('ALTER TABLE route_steps ALTER COLUMN action_code DROP NOT NULL, ADD COLUMN IF NOT EXISTS path_key text');
     const version=await client.query('INSERT INTO schema_migrations(version) VALUES(6) ON CONFLICT DO NOTHING RETURNING version');
     if(!version.rowCount) return;
     const {rows}=await client.query('SELECT code FROM factories');
@@ -79,7 +80,7 @@ export async function listRoutes(db,factory) {
 export async function readRoute(db,factory,id) {
   const {rows:[route]}=await db.query('SELECT '+cols+' FROM routes r WHERE r.factory_id=$1 AND r.route_id=$2',[factory,id]);
   if(!route) return;
-  const {rows}=await db.query(`SELECT step_id::text AS id,sequence,rfid_id::text AS "rfidId",uid,action_code AS action,note
+  const {rows}=await db.query(`SELECT step_id::text AS id,sequence,rfid_id::text AS "rfidId",uid,action_code AS action,note,path_key AS "pathKey"
     FROM route_steps WHERE factory_id=$1 AND route_id=$2 ORDER BY sequence`,[factory,id]);
   return {...route,steps:rows.map(row=>({...row,uid:Number(row.uid)}))};
 }
@@ -97,9 +98,9 @@ export async function saveDraft(db,route,input,steps,actor,event='SAVE') {
     revision=revision+1,status='draft',updated_by=$8,updated_at=now() WHERE factory_id=$1 AND route_id=$2`,
   [factory,id,input.name,input.description,input.layoutVersion,input.selectorDevice,input.selectorValue,actor]);
   await db.query('DELETE FROM route_steps WHERE factory_id=$1 AND route_id=$2',[factory,id]);
-  if(steps.length) await db.query(`INSERT INTO route_steps(factory_id,route_id,sequence,rfid_id,uid,action_code,note)
-    SELECT $1,$2,sequence,"rfidId",uid,action,note FROM jsonb_to_recordset($3)
-    AS s(sequence integer,"rfidId" uuid,uid bigint,action integer,note text)`,
+  if(steps.length) await db.query(`INSERT INTO route_steps(factory_id,route_id,sequence,rfid_id,uid,action_code,note,path_key)
+    SELECT $1,$2,sequence,"rfidId",uid,action,note,"pathKey" FROM jsonb_to_recordset($3)
+    AS s(sequence integer,"rfidId" uuid,uid bigint,action integer,note text,"pathKey" text)`,
   [factory,id,JSON.stringify(steps)]);
   const saved=await readRoute(db,factory,id);
   await db.query("INSERT INTO route_versions(factory_id,route_id,version,state,snapshot,author) VALUES($1,$2,$3,'draft',$4,$5)",

@@ -1,5 +1,6 @@
 export const MAX_UID=4294967295;
 export const MAX_STEPS=24;
+export const nextCardNumber=cards=>1+cards.reduce((highest,card)=>Math.max(highest,card.cardNumber),0);
 export const groups={
   route:{label:'Route',count:60},back:{label:'Back',count:3},wait:{label:'Wait',count:6},
   charging:{label:'Charging',count:3},out:{label:'Out',count:6}

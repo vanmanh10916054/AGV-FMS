@@ -1,12 +1,14 @@
+import {createHash} from 'node:crypto';
 import {factoryLock,getLayout,transaction} from '../store.js';
 import {HttpError,integer,requireInput} from '../validate.js';
 import {actions,groups,MAX_STEPS,routeName,validUID} from '../../web/programming/model.js';
+import {routeWriteBatches} from '../plc/memory.js';
 import {generatePlcPreview,gxPreview} from '../../web/programming/encoder.js';
 import {validateRoute} from '../../web/programming/validation.js';
 import {allRfids,validRfidId} from './rfid-store.js';
 import {auditRoute,listRoutes,readMappings,readRoute,saveDraft} from './routes-store.js';
-import {publishedDrawing} from '../drawings.js';
 
+const previewKey=(route,batches)=>createHash('sha256').update(JSON.stringify([route.id,route.revision,batches])).digest('hex');
 const routeId=value=>typeof value==='string'&&/^[1-9]\d{0,17}$/.test(value);
 const groupId=value=>typeof value==='string'&&Object.hasOwn(groups,value);
 const text=(value,limit)=>typeof value==='string'&&value.length<=limit;
@@ -39,12 +41,13 @@ function patchInput(route,body,cards,mapping) {
   requireInput(selectorValue===null||integer(selectorValue,0,65535),'Giá trị chọn tuyến vượt UINT16.');
   const members=new Map(cards.map(card=>[card.id,card]));
   const steps=body.steps.map((step,index)=>{
-    requireInput(validRfidId(step?.rfidId)&&integer(step.action,1,14)&&text(step.note??'',500)&&
+    requireInput(validRfidId(step?.rfidId)&&(step.action==null||integer(step.action,1,14))&&text(step.note??'',500)&&
+      (step.pathKey==null||typeof step.pathKey==='string'&&/^(same|[a-f0-9]{16})$/.test(step.pathKey))&&
       (step.sequence===undefined||step.sequence===index+1),'Bước '+(index+1)+' không hợp lệ.');
     const card=members.get(step.rfidId);
     requireInput(card,'RFID của bước '+(index+1)+' không thuộc nhà máy.');
     requireInput(step.uid===undefined||validUID(step.uid),'UID của bước ngoài phạm vi UINT32.');
-    return {sequence:index+1,rfidId:card.id,uid:step.uid??card.uid,action:step.action,note:step.note??''};
+    return {sequence:index+1,rfidId:card.id,uid:step.uid??card.uid,action:step.action??null,note:step.note??'',pathKey:step.pathKey??null};
   });
   return {name:body.name.trim(),description:body.description??'',layoutVersion:body.layoutVersion,
     selectorDevice:mapping.selectorDevice,selectorValue,steps};
@@ -59,8 +62,7 @@ async function details(db,factory,route) {
   const published=await getLayout(db,factory);
   const cards=await allRfids(db,factory);
   const mappings=await readMappings(db,factory);
-  const background=await publishedDrawing(db,factory);
-  return {published,cards,mapping:mappings[route.group],background};
+  return {published,cards,mapping:mappings[route.group]};
 }
 const checkRevision=(route,value)=>{
   if(route.revision!==value) conflict('Tuyến đã thay đổi. Tải lại trước khi lưu.');
@@ -127,14 +129,14 @@ export function registerRoutesApi(api,scope,db,plc,mock) {
       const input=patchInput(route,req.body,cards,mapping);
       await verifySelector(client,route,input.selectorValue);
       const saved=await saveDraft(client,route,input,input.steps,req.user.username);
-      return {route:saved,validation:validateRoute(saved,published.body,published.revision,cards,mapping,await publishedDrawing(client,factory))};
+      return {route:saved,validation:validateRoute(saved,published.body,published.revision,cards,mapping)};
     });
     res.json(result);
   }));
   api.post('/f/:f/programming/route/:id/validate',scope('viewer',async(req,res,factory)=>{
     const route=await actual(db,factory,req.params.id);
-    const {published,cards,mapping,background}=await details(db,factory,route);
-    res.json(validateRoute(route,published.body,published.revision,cards,mapping,background));
+    const {published,cards,mapping}=await details(db,factory,route);
+    res.json(validateRoute(route,published.body,published.revision,cards,mapping));
   }));
   api.post('/f/:f/programming/route/:id/publish',scope('route_publish',async(req,res,factory)=>{
     const result=await transaction(db,async client=>{
@@ -142,11 +144,11 @@ export function registerRoutesApi(api,scope,db,plc,mock) {
       const route=await actual(client,factory,req.params.id);
       checkRevision(route,req.body?.revision);
       const {published,cards,mapping}=await details(client,factory,route);
-      const validation=validateRoute(route,published.body,published.revision,cards,mapping,await publishedDrawing(client,factory));
+      const validation=validateRoute(route,published.body,published.revision,cards,mapping);
       if(!validation.canPublish) conflict(validation.issues.find(problem=>problem.severity==='error').message);
       const version=route.revision+1;
       const snapshot={...route,steps:validation.steps,status:'published',revision:version,publishedVersion:version,
-        selectorDevice:mapping.selectorDevice,mapping,edgeIds:validation.edgeIds};
+        selectorDevice:mapping.selectorDevice,mapping,edgeIds:validation.edgeIds,geometryPaths:validation.paths};
       await client.query("UPDATE route_versions SET state='archived' WHERE factory_id=$1 AND route_id=$2 AND state='published'",[factory,route.id]);
       await client.query("INSERT INTO route_versions VALUES($1,$2,$3,'published',$4,$5,now())",
         [factory,route.id,version,snapshot,req.user.username]);
@@ -183,32 +185,79 @@ export function registerRoutesApi(api,scope,db,plc,mock) {
   api.post('/f/:f/programming/route/:id/preview',scope('viewer',async(req,res,factory)=>{
     const route=await actual(db,factory,req.params.id);
     const {published,cards,mapping}=await details(db,factory,route);
-    const validation=validateRoute(route,published.body,published.revision,cards,mapping,await publishedDrawing(db,factory));
+    const validation=validateRoute(route,published.body,published.revision,cards,mapping);
     let readback;
     if(req.body?.vehicle) {
       const vehicle=req.body.vehicle;
       requireInput(typeof vehicle==='string'&&vehicle.length<=64,'Mã AGV không hợp lệ.');
       try {
-        readback=await plc.preview(factory,vehicle);
+        readback=await plc.preview(factory,vehicle,mapping.actionType);
       } catch(error) {
         if(error.status!==429) await auditRoute(db,factory,route.id,req.user.username,'PLC_READ_FAILED',{vehicle,status:error.status??500});
         throw error;
       }
-      await auditRoute(db,factory,route.id,req.user.username,'PLC_READBACK',{vehicle,at:readback.at,words:96});
+      await auditRoute(db,factory,route.id,req.user.username,'PLC_READBACK',{vehicle,at:readback.at,d20:readback.d20,words:Object.keys(readback.words).length});
     }
-    const rows=generatePlcPreview(validation.steps,mapping,readback?.words);
-    res.json({rows,gx:gxPreview(rows),validation,mapping,readbackAt:readback?.at??null});
+    let writePlan;
+    try {
+      const batches=routeWriteBatches(route,mapping,cards);
+      writePlan={key:previewKey(route,[mapping,batches]),revision:route.revision,
+        ranges:batches.map(({request:{address,count}})=>'D'+address+(count>1?'–D'+(address+count-1):''))};
+    } catch(error) {writePlan={error:error.message};}
+    const rows=generatePlcPreview(writePlan.key?route.steps:validation.steps,mapping,readback?.words);
+    res.json({rows,gx:gxPreview(rows),validation,mapping,writePlan,readbackAt:readback?.at??null,d20:readback?.d20,
+      readKey:readback&&previewKey(route,[req.body.vehicle,mapping,readback.words]),revision:route.revision});
   }));
   api.get('/f/:f/programming/sync-history',scope('engineer',async(req,res,factory)=>{
     const {rows}=await db.query(`SELECT route_id::text AS "routeId",actor,event,details,created_at AS "createdAt"
       FROM route_audit_logs WHERE factory_id=$1 AND event=ANY($2) ORDER BY audit_id DESC LIMIT 150`,
-      [factory,['PLC_READBACK','PLC_READ_FAILED','PLC_WRITE_BLOCKED','MOCK_TRANSFER']]);
+      [factory,['PLC_READBACK','PLC_READ_FAILED','PLC_WRITE_BLOCKED','PLC_DEV_WRITE','PLC_WRITE','PLC_IMPORT','MOCK_TRANSFER']]);
     res.json(rows);
   }));
   api.post('/f/:f/programming/route/:id/write',scope('plc_write',async(req,res,factory)=>{
     const route=await actual(db,factory,req.params.id);
-    await auditRoute(db,factory,route.id,req.user.username,'PLC_WRITE_BLOCKED',{reason:'commissioning-required',version:route.publishedVersion});
-    throw new HttpError(423,'Ghi PLC đang khóa. Cần xác nhận vùng staging, tín hiệu cho phép nhận, tuyến đang chạy và handshake.');
+    const {vehicle,confirm,revision}=req.body??{};
+    requireInput(confirm===true&&typeof vehicle==='string'&&vehicle.length>0&&vehicle.length<=64,
+      'Chọn AGV và xác nhận thao tác ghi tuyến.');
+    checkRevision(route,revision);
+    const {cards,mapping}=await details(db,factory,route);
+    const batches=routeWriteBatches(route,mapping,cards);
+    if(req.body.previewKey!==previewKey(route,[mapping,batches])) conflict('Dữ liệu PLC Preview đã thay đổi. Xem trước lại trước khi ghi.');
+    const result=await plc.memory(factory,vehicle,{actor:req.user.username,write:true,batches,
+      details:{routeId:route.id,revision}});
+    await auditRoute(db,factory,route.id,req.user.username,'PLC_WRITE',
+      {vehicle,revision,status:result.status,auditId:result.auditId});
+    res.json(result);
+  }));
+  api.post('/f/:f/programming/route/:id/import-plc',scope('engineer',async(req,res,factory)=>{
+    const {vehicle,confirm,revision,readKey,count}=req.body??{};
+    requireInput(confirm===true&&typeof vehicle==='string'&&vehicle.length>0&&vehicle.length<=64&&integer(count,1,MAX_STEPS),
+      'Chọn AGV, số bước và xác nhận tải dữ liệu vào bản nháp.');
+    const route=await actual(db,factory,req.params.id);
+    checkRevision(route,revision);
+    const {mapping}=await details(db,factory,route);
+    requireInput(['low-high','high-low'].includes(mapping.wordOrder)&&['UINT16','UINT32'].includes(mapping.actionType),
+      'Cần xác nhận Word Order và kiểu Action trước khi tải dữ liệu.');
+    const observed=await plc.preview(factory,vehicle,mapping.actionType);
+    if(readKey!==previewKey(route,[vehicle,mapping,observed.words])) conflict('Dữ liệu PLC đã đổi. Đọc đối chiếu lại trước khi tải.');
+    const result=await transaction(db,async client=>{
+      await factoryLock(client,factory);
+      const current=await actual(client,factory,route.id);
+      checkRevision(current,revision);
+      const detailsNow=await details(client,factory,current);
+      if(readKey!==previewKey(current,[vehicle,detailsNow.mapping,observed.words])) conflict('Mapping PLC đã thay đổi.');
+      const cards=new Map(detailsNow.cards.filter(card=>card.active).map(card=>[card.uid,card]));
+      const steps=generatePlcPreview([],mapping,observed.words).slice(0,count).map(row=>{
+        const card=cards.get(row.plcRfid);
+        requireInput(card&&Number.isInteger(row.plcAction)&&Object.hasOwn(actions,row.plcAction),
+          'RFID hoặc Action PLC chưa hợp lệ ở bước '+row.sequence+'.');
+        return {sequence:row.sequence,rfidId:card.id,uid:card.uid,action:row.plcAction,note:'',pathKey:null};
+      });
+      const draft=await saveDraft(client,current,{...current,layoutVersion:detailsNow.published.revision},
+        steps,req.user.username,'PLC_IMPORT');
+      return draft;
+    });
+    res.json(result);
   }));
   api.get('/f/:f/programming/audit',scope('engineer',async(req,res,factory)=>{
     const {rows}=await db.query(`SELECT audit_id::text AS id,route_id::text AS "routeId",actor,event,details,created_at AS "createdAt"

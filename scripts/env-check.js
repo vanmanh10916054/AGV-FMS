@@ -1,14 +1,14 @@
 import {readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {parseEnv} from 'node:util';
-import {EnvironmentError, environmentKeys, fileEnvironment, loadEnvironment, readEnvFile, root, validateEnvironment} from './env.js';
+import {EnvironmentError, environmentKeys, optionalFileKeys, fileEnvironment, loadEnvironment, readEnvFile, root, validateEnvironment} from './env.js';
 
 const path = join(root, '.env');
 const example = join(root, '.env.example');
 
 function checkKeys(name, values) {
   if (!values) throw new EnvironmentError(['Thiếu tệp ' + name + '.']);
-  const missing = environmentKeys.filter(key => !Object.hasOwn(values, key));
+  const missing = environmentKeys.filter(key => !Object.hasOwn(values, key)&&!(name==='.env'&&optionalFileKeys.includes(key)));
   const extra = Object.keys(values).filter(key => !environmentKeys.includes(key));
   if (missing.length || extra.length) {
     // Only allow project keys in diagnostics. Unknown assignments can contain typos or secrets.

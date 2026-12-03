@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {SpatialIndex,arcThrough,entityBounds,makeDrawing,point,toWorld,zoomAt} from '../web/cad/model.js';
-import {coordinates,cutLine,filletLines,intersectsBox,objectSnap,offsetEntity,transform} from '../web/cad/edit.js';
+import {coordinates,cutLine,designerDistance,designerPoint,filletLines,intersectsBox,linearStation,objectSnap,offsetEntity,transform} from '../web/cad/edit.js';
 import {readCadDxf,exportCadDxf} from '../web/cad/dxf.js';
 import {convertUnit,exportCadSvg} from '../web/cad/files.js';
 import {appendRoutes,diagnoseGraph,findPath,navigationGraph} from '../web/cad/navigation.js';
@@ -18,7 +18,20 @@ test('CAD index clips distant objects and includes arc extrema',()=>{
   const line={id:'line',type:'line',points:[point(100,100),point(110,110)]};
   assert.deepEqual(entityBounds(arc),{minX:-2,minY:0,maxX:2,maxY:2});
   assert.deepEqual(new SpatialIndex([arc,line]).search({minX:-3,minY:1,maxX:1,maxY:3}),[arc]);
-  assert.equal(makeDrawing({nodes:[],edges:[]}).cad.layers.length,10);
+  const layers=makeDrawing({nodes:[],edges:[]}).cad.layers.map(layer=>layer.id);
+  assert.ok(layers.includes('ANNOTATION')&&layers.includes('AGV_REALTIME')&&layers.includes('AGV_LINE'));
+});
+
+test('Designer uses metres for coordinates, decimal lengths and RFID stationing',()=>{
+  assert.equal(designerDistance('0.25m','mm'),250);
+  assert.equal(designerDistance('15mm','m'),.015);
+  assert.deepEqual(designerPoint('@20,0','mm',point(-5,25)),point(19995,25));
+  assert.deepEqual(designerPoint('@-15,0','m',point(0,0)),point(-15,0));
+  const north=designerPoint('@10<90','m',point(0,0));
+  assert.ok(Math.abs(north.x)<1e-12);
+  assert.equal(north.y,10);
+  assert.deepEqual(linearStation(point(0,0),point(20000,0),2500),point(2500,0));
+  assert.equal(linearStation(point(0,0),point(20000,0),20001),null);
 });
 
 const line=(x,y,u,v)=>({type:'line',points:[point(x,y),point(u,v)]});
