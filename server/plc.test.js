@@ -9,6 +9,7 @@ import {buildBatches,prepareTags,tagSample} from './plc/polling.js';
 import {createPlcService} from './plc/service.js';
 import {plcVehicle} from './plc/projection.js';
 import {alarmConditions} from './plc/journal.js';
+import {defaultPlcTags} from '../web/plc-model.js';
 
 const read=(family,address,count,mode='word')=>({family,address,count,mode});
 test('PLC endpoint allowlist checks exact ports, addresses and CIDRs',()=>{
@@ -36,6 +37,26 @@ test('PLC tag types decode signed, unsigned, floating point and bit values',()=>
   assert.equal(run('FLOAT32',[0,0x3fc0]),1.5);
   assert.equal(run('FLOAT32',[0,0x7f80]),null);
   assert.throws(()=>tagInput({name:'Test',type:'INT16',address:'M0'},'test'));
+});
+
+test('Default RFID consumes two words from D100 and matches the full unsigned UID',()=>{
+  const tag=tagInput({...defaultPlcTags.rfid,signal:'rfid'},'rfid');
+  const [item]=prepareTags([tag],{pollInterval:1000},'vehicle',null,1000);
+  const [batch]=buildBatches([item]);
+  assert.deepEqual([batch.address,batch.count],[100,2]);
+  const decode=words=>decodeTag(tag,item.device,words,0);
+  assert.equal(decode([0,0]),0);
+  assert.equal(decode([0,32768]),2147483648);
+  assert.equal(decode([65535,65535]),4294967295);
+  assert.equal(decode([65535]),null);
+  const now=1000,uid=decode([65535,65535]);
+  item.sample={value:uid,timestamp:now,quality:'GOOD'};
+  const agent={row:{id:'AGV',factory:'NM1'},items:[item],active:true,config:connectionInput({host:'127.0.0.1'}),
+    client:{connected:true,diagnostics:()=>({connections:1})},lastOK:now,verifiedConnection:1};
+  const mapped=plcVehicle(agent,{rfids:{[uid]:{id:'rfid',x:1,y:2}},nodes:[]},now);
+  assert.equal(mapped.currentRfid,uid);
+  assert.equal(mapped.mappedRfid.uid,uid);
+  assert.equal(mapped.positionUnknown,false);
 });
 
 test('Polling merges adjacent tags within each device group, preserving slow cycles and quality',()=>{

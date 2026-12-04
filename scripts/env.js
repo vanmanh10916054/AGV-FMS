@@ -137,8 +137,8 @@ export function validateEnvironment(source, keys = environmentKeys) {
   if (config.PLC_MAX_REQUESTS > config.PLC_MAX_CONNECTIONS) {
     issues.push('PLC_MAX_REQUESTS phải nhỏ hơn hoặc bằng PLC_MAX_CONNECTIONS.');
   }
-  if (config.HOST!==undefined&&!loopbackHost(config.HOST)&&!privateEndpoint(config.HOST,1)) {
-    issues.push('HOST phải là loopback hoặc địa chỉ IPv4 riêng của máy chủ.');
+  if (config.HOST!==undefined&&config.HOST!=='0.0.0.0'&&!loopbackHost(config.HOST)&&!privateEndpoint(config.HOST,1)) {
+    issues.push('HOST phải là loopback, địa chỉ IPv4 riêng của máy chủ hoặc 0.0.0.0 cho truy cập LAN.');
   }
   if (issues.length) throw new EnvironmentError(issues);
   return config;

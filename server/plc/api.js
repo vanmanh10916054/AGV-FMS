@@ -1,3 +1,5 @@
+import {isDeepStrictEqual} from 'node:util';
+import {autoRouteInput,endpointInUse,hasAutomaticRoute} from './route-transfer.js';
 import {can,factoryLock,transaction} from '../store.js';
 import {HttpError,identifier,requireInput} from '../validate.js';
 import {connectionInput,decodeTag,requireEndpoint,tagInput} from './config.js';
@@ -43,11 +45,29 @@ export function registerPlcApi(api,scope,db,service) {
       await factoryLock(client,factory);
       await checkVehicle(client,factory,req.params.id);
       const {rows:[old]}=await client.query('SELECT config FROM plc_connections WHERE factory_id=$1 AND vehicle_id=$2',[factory,req.params.id]);
-      for(const key of ['writeRegions','handshakeAddress','handshakeValue']) {
+      const actual=old?.config;
+      for(const key of ['writeRegions','handshakeAddress','handshakeValue','autoRoute']) {
         if(req.body[key]===undefined&&old?.config?.[key]!==undefined) config[key]=old.config[key];
-        if(config[key]!== (old?.config?.[key]??(key==='handshakeValue'?0:''))&&!can(req.user,factory,'plc_write')) {
+        const fallback=key==='autoRoute'?null:key==='handshakeValue'?0:'';
+        const previous=key==='autoRoute'?autoRouteInput(actual?.autoRoute,{...actual,mode:'read-only'}):actual?.[key]??fallback;
+        const next=key==='autoRoute'?autoRouteInput(config.autoRoute,{...config,mode:'read-only'}):config[key];
+        if(!isDeepStrictEqual(next,previous)&&!can(req.user,factory,'plc_write')) {
           throw new HttpError(403,'Cần quyền ghi PLC để thay đổi vùng ghi và handshake.');
         }
+      }
+      config.autoRoute=autoRouteInput(config.autoRoute,config);
+      if(actual&&hasAutomaticRoute(actual)&&hasAutomaticRoute(config)&&
+        ['host','port','network','pc','moduleIo','station'].some(key=>config[key]!==actual[key])) {
+        throw new HttpError(409,'Tắt cấu hình cấp tuyến hiện tại trước khi chuyển endpoint hoặc định tuyến PLC.');
+      }
+      if(config.mode==='read-write'&&hasAutomaticRoute(config)) {
+        if((actual?.mode!=='read-write'||!actual.enabled&&config.enabled)&&!can(req.user,factory,'plc_write')) {
+          throw new HttpError(403,'Cần quyền ghi PLC để kích hoạt kết nối đã cấu hình cấp tuyến.');
+        }
+        await client.query('SELECT pg_advisory_xact_lock(24629,20)');
+        const duplicate=await client.query(`SELECT 1 FROM plc_connections WHERE ${endpointInUse}
+          AND (factory_id,vehicle_id)<>($3,$4) LIMIT 1`,[config.host,config.port,factory,req.params.id]);
+        if(duplicate.rowCount) throw new HttpError(409,'Endpoint đã được một AGV khác dùng để tự cấp tuyến.');
       }
       await putConnection(client,factory,req.params.id,config);
       await auditEndpointChange(client,factory,req.params.id,req.user.username,old?.config,{...config,event:'connection'});
@@ -83,6 +103,9 @@ export function registerPlcApi(api,scope,db,service) {
       const {rows:[row]}=await client.query('SELECT config FROM plc_connections WHERE factory_id=$1 AND vehicle_id=$2',[factory,id]);
       if(!row) missing('Cần lưu cấu hình kết nối trước.');
       if(operation!=='disconnect') {
+        if(row.config.mode==='read-write'&&hasAutomaticRoute(row.config)&&!can(req.user,factory,'plc_write')) {
+          throw new HttpError(403,'Cần quyền ghi PLC để kết nối AGV đang tự cấp tuyến.');
+        }
         if(!service.readable(row.config)) throw new HttpError(409,'Cần chọn chế độ PLC thật phù hợp.');
         requireEndpoint((host,port)=>service.allows(host,port,factory,id),row.config);
       }
@@ -94,6 +117,12 @@ export function registerPlcApi(api,scope,db,service) {
     service.changed(factory,id);
     res.sendStatus(204);
   }));
+  api.get('/f/:f/plc/route-transfers',scope('viewer',async(_req,res,factory)=>{
+    const {rows}=await db.query(`SELECT vehicle,details,occurred_at AS "occurredAt" FROM plc_route_transfer_history
+      WHERE factory=$1 ORDER BY id DESC LIMIT 100`,[factory]);
+    res.json(rows);
+  }));
+
   api.post('/f/:f/plc/memory/:id/read',manager(async(req,res,factory)=>{
     const {request,type,wordOrder,wordsPerValue}=memoryRequest(req.body);
     const result=await service.memory(factory,req.params.id,{batches:[{request}]});

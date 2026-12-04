@@ -1,3 +1,5 @@
+import {statusColor} from './status-model.js';
+
 export const $ = id => document.getElementById(id);
 export const escape = value => String(value ?? '').replace(/[&<>"']/g, char =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
@@ -23,8 +25,9 @@ const paths = {
   upload:'M12 16V3m-4 4 4-4 4 4M4 14v6h16v-6', refresh:'M20 7v5h-5m5 0a8 8 0 1 0-2 6',
   grid:'M3 3h18v18H3zM9 3v18m6-18v18M3 9h18M3 15h18'
 };
-export function icon(name) {
-  return '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + paths[name] + '"></path></svg>';
+export const iconPath=name=>Object.hasOwn(paths,name)?paths[name]:paths.agv;
+export function icon(name,color) {
+  return '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"'+(color?' color="'+statusColor(color)+'"':'')+'><path d="' + iconPath(name) + '"></path></svg>';
 }
 export const statuses = {
   busy:['Đang chạy','green','play'], idle:['Đang chờ','blue','pause'], charging:['Đang sạc','amber','charge'],
@@ -34,10 +37,21 @@ export const taskStatus = {
   queued:['Đang chờ','blue'], simulated_assigned:['Đang chạy','green'], simulated_done:['Hoàn tất','teal'], cancelled:['Đã hủy','gray']
 };
 export const roles = {viewer:'Xem', engineer:'Thiết kế', operator:'Vận hành', admin:'Quản trị', plc_config:'Cấu hình thiết bị',
-  route_publish:'Duyệt tuyến',plc_write:'Chuẩn bị ghi PLC'};
+  route_publish:'Thử truyền Mock',plc_write:'Chuẩn bị ghi PLC'};
 export const pointTypes = {point:'Điểm thường', rfid:'RFID', wait:'Điểm chờ', charger:'Trạm sạc', machine:'Máy sản xuất'};
 export const badge = (label,tone = 'gray') => '<span class="status tone-' + tone + '"><i class="dot"></i>' + escape(label) + '</span>';
-export const vehicleStatus = vehicle => statuses[vehicle.online ? vehicle.status : 'offline'] ?? ['Chưa rõ','gray','offline'];
+export function vehicleStatus(vehicle) {
+  if(!vehicle.online) return {name:'Mất kết nối',tone:'gray',icon:'offline',color:'#94a3b8'};
+  const state=vehicle.statusDefinition;
+  if(state) return {name:state.name,color:statusColor(state.color),icon:state.icon};
+  if(vehicle.source==='plc') return {name:vehicle.statusCode===undefined?'Chưa đọc trạng thái':
+    'Trạng thái chưa định nghĩa ('+vehicle.statusCode+')',tone:'gray',icon:'alert',color:'#94a3b8'};
+  const [name,tone,glyph]=statuses[vehicle.status]??['Chưa rõ','gray','alert'];
+  return {name,tone,icon:glyph};
+}
+export const stateBadge=state=>'<span class="status tone-'+(state.tone??'gray')+'">'+
+  icon(state.icon,state.color)+escape(state.name)+'</span>';
+export const vehicleBadge=vehicle=>stateBadge(vehicleStatus(vehicle));
 export const taskBadge = status => badge(...(taskStatus[status] ?? [status, 'gray']));
 export const modeLabel = mode => mode === 'read-only' ? 'PLC chỉ đọc' : 'Mô phỏng';
 export const shortDate = value => value ? new Intl.DateTimeFormat('vi-VN', {dateStyle:'short',timeStyle:'medium',timeZone:'Asia/Bangkok'}).format(new Date(value)) : '—';

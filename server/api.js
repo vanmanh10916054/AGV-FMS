@@ -6,13 +6,14 @@ import {factoryCode, HttpError, identifier, integer, plcConfig, requireInput} fr
 import {registerCadApi,seedCadVersion,updateLegacyLayout} from './cad-store.js';
 import {publishedDrawing,registerDrawings} from './drawings.js';
 import {registerPlcApi} from './plc/api.js';
-import {writeLegacyPlc} from './plc/store.js';
+import {seedDefaultPlcTags,writeLegacyPlc} from './plc/store.js';
 import {requireEndpoint} from './plc/config.js';
 import {registerJournalApi} from './plc/journal-api.js';
 import {registerRfidApi} from './programming/rfid-api.js';
 import {seedFactoryProgramming} from './programming/store.js';
 import {seedRoutes} from './programming/routes-store.js';
 import {registerRoutesApi} from './programming/routes-api.js';
+import {registerAgvStatusApi} from './agv-status.js';
 import {registerActivity} from './programming/activity.js';
 
 const handle = action => (req, res, next) => Promise.resolve(action(req, res, next)).catch(next);
@@ -30,7 +31,7 @@ export function authentication(db, secret) {
   };
 }
 
-export function createApi(db, runtime, secret, authenticate,plcService,mock) {
+export function createApi(db, runtime, secret, authenticate,plcService,mock,statuses) {
   const api = express.Router();
   const scope = (role, action) => handle(async (req, res) => {
     const factory = req.params.f;
@@ -149,7 +150,8 @@ export function createApi(db, runtime, secret, authenticate,plcService,mock) {
   api.get('/f/:f/state', scope('viewer', async (req, res, factory) => {
     const summary = req.query.summary === '1';
     const {rows: [data]} = await db.query(`
-      SELECT f.mode,f.speed,l.revision,CASE WHEN $2 THEN NULL ELSE l.body END AS layout
+      SELECT f.mode,f.speed,l.revision,CASE WHEN $2 THEN NULL ELSE l.body END AS layout,
+        (SELECT max(updated_at)::text FROM rfid_nodes WHERE factory_id=f.code) AS "rfidRevision"
       FROM factories f JOIN layouts l ON l.factory=f.code WHERE f.code=$1
     `, [factory, summary]);
     const drawing=await publishedDrawing(db,factory);
@@ -159,10 +161,11 @@ export function createApi(db, runtime, secret, authenticate,plcService,mock) {
 
   registerCadApi(api,scope,db);
   registerDrawings(api,scope,db);
-  registerRfidApi(api,scope,db);
+  registerRfidApi(api,scope,db,plcService);
   registerRoutesApi(api,scope,db,plcService,mock);
   registerActivity(api,scope,db,runtime);
   registerPlcApi(api,scope,db,plcService);
+  registerAgvStatusApi(api,scope,systemOnly,handle,db,statuses);
   registerJournalApi(api,scope,db,plcService);
   api.put('/f/:f/layout', scope('engineer', async (req, res, factory) => {
     const revision = await updateLegacyLayout(db,factory,req.body,req.get('If-Match'),req.user.username);
@@ -196,6 +199,7 @@ export function createApi(db, runtime, secret, authenticate,plcService,mock) {
       await client.query('INSERT INTO vehicles(factory,id,name,initial_node,battery,plc) VALUES($1,$2,$3,$4,$5,$6)',
         [factory, id, name.trim(), node || null, battery, config]);
       if(config) await writeLegacyPlc(client,factory,id,config);
+      await seedDefaultPlcTags(client,factory,id);
     });
     plcService.changed?.(factory,id);
     res.sendStatus(201);

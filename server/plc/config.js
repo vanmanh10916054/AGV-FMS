@@ -1,6 +1,7 @@
 import {BlockList,isIP} from 'node:net';
 import {connectionDefaults,dataTypes,signals} from '../../web/plc-model.js';
 import {parseDevice,buildRead} from '../slmp.js';
+import {autoRouteInput} from './route-transfer.js';
 import {writeRanges,memoryRequest} from './memory.js';
 import {HttpError,identifier,integer,requireInput} from '../validate.js';
 
@@ -34,8 +35,7 @@ export function requireEndpoint(allows,config) {
 const bounds={
   port:[1,65535],network:[0,255],pc:[0,255],moduleIo:[0,65535],station:[0,255],
   monitoringTimer:[0,65535],pollInterval:[100,60000],connectTimeout:[100,10000],readTimeout:[100,10000],
-  heartbeatTimeout:[500,120000],statusIdle:[-2147483648,4294967295],statusRunning:[-2147483648,4294967295],
-  statusCharging:[-2147483648,4294967295],statusFault:[-2147483648,4294967295]
+  heartbeatTimeout:[500,120000]
 };
 export function connectionInput(input) {
   requireInput(input&&typeof input==='object'&&!Array.isArray(input),'Cấu hình PLC không hợp lệ.');
@@ -48,8 +48,6 @@ export function connectionInput(input) {
     requireInput(integer(value,min,max),'Thông số '+key+' nằm ngoài giới hạn.');
     config[key]=value;
   }
-  requireInput(new Set([config.statusIdle,config.statusRunning,config.statusCharging,config.statusFault]).size===4,
-    'Các mã trạng thái PLC phải khác nhau.');
   config.enabled=input.enabled??config.enabled;
   config.writeRegions=input.writeRegions??'';
   requireInput(typeof config.writeRegions==='string'&&config.writeRegions.length<=700,'Vùng ghi PLC không hợp lệ.');
@@ -65,6 +63,7 @@ export function connectionInput(input) {
   }
   requireInput(['simulation','read-only','read-write'].includes(config.mode)&&typeof config.enabled==='boolean',
     'Chế độ kết nối PLC không hợp lệ.');
+  config.autoRoute=autoRouteInput(input.autoRoute,{mode:'read-only'});
   return config;
 }
 export const isReal=config=>['read-only','read-write'].includes(config?.mode);
@@ -92,7 +91,7 @@ export function tagInput(input,id) {
   const signal=input.signal??'custom';
   requireInput(typeof signal==='string'&&Object.hasOwn(signals,signal),'Tín hiệu telemetry không hợp lệ.');
   const device=tagAddress(input.address,input.type);
-  if(signal==='routeSelector') requireInput(device.text==='D20'&&input.type==='UINT16','Tín hiệu chọn tuyến Route dùng D20 UINT16.');
+  if(signal==='routeSelector'||signal==='status') requireInput(input.type==='UINT16','Tag Route_ID và AGV_Status dùng UINT16.');
   const interval=input.interval??signals[signal][1],scale=input.scale??1,offset=input.offset??0;
   const wordOrder=input.wordOrder??'low-high',enabled=input.enabled??true;
   const unit=input.unit??'',description=input.description??'',low=input.low??null,high=input.high??null;
@@ -127,7 +126,7 @@ export function decodeTag(tag,device,values,index) {
   return Number.isFinite(result)?result:null;
 }
 export function legacyConfig(plc) {
-  return {...connectionInput({...plc,enabled:true,statusFault:-1,statusCharging:-2,pollInterval:200}),legacyRfid:true};
+  return {...connectionInput({...plc,enabled:true,pollInterval:200}),legacyRfid:true};
 }
 export function legacyTags(plc) {
   return [['soc','battery','Mức pin SOC'],['rfid','rfid','RFID hiện tại'],['status','status','Trạng thái AGV']].map(([signal,key,name])=>

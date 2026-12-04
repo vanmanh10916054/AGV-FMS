@@ -1,5 +1,8 @@
 import {transaction} from '../store.js';
-import {legacyConfig,legacyTags} from './config.js';
+import {legacyConfig,legacyTags,tagInput} from './config.js';
+import {defaultPlcTags} from '../../web/plc-model.js';
+
+const presets=Object.entries(defaultPlcTags).map(([signal,fields])=>tagInput({...fields,signal},signal));
 
 export async function migratePlc(db) {
   await transaction(db,async client=>{
@@ -37,15 +40,30 @@ export async function migratePlc(db) {
       CREATE INDEX IF NOT EXISTS alarm_events_factory_time ON alarm_events(factory_id,started_at DESC);
     `);
     const inserted=await client.query('INSERT INTO schema_migrations(version) VALUES(4) ON CONFLICT DO NOTHING RETURNING version');
-    if(!inserted.rowCount) return;
-    const {rows}=await client.query('SELECT factory,id,plc FROM vehicles WHERE plc IS NOT NULL');
-    for(const row of rows) {
-      // Older deployments could use DNS in plc.json. Preserve the source record while requiring numeric endpoints here.
-      try {legacyConfig(row.plc);legacyTags(row.plc);}
-      catch {continue;}
-      await writeLegacyPlc(client,row.factory,row.id,row.plc);
+    if(inserted.rowCount) {
+      const {rows}=await client.query('SELECT factory,id,plc FROM vehicles WHERE plc IS NOT NULL');
+      for(const row of rows) {
+        // Older deployments could use DNS in plc.json. Preserve the original record in that case.
+        try {legacyConfig(row.plc);legacyTags(row.plc);}
+        catch {continue;}
+        await writeLegacyPlc(client,row.factory,row.id,row.plc);
+      }
     }
+    const defaults=await client.query('INSERT INTO schema_migrations(version) VALUES(8) ON CONFLICT DO NOTHING RETURNING version');
+    if(defaults.rowCount) await seedDefaultPlcTags(client);
   });
+}
+
+export async function seedDefaultPlcTags(client,factory=null,id=null) {
+  await client.query(`INSERT INTO plc_tags(factory_id,vehicle_id,tag_id,config)
+    SELECT v.factory,v.id,preset->>'id',preset FROM vehicles v
+    CROSS JOIN jsonb_array_elements($1::jsonb) AS tags(preset)
+    WHERE ($2::text IS NULL OR v.factory=$2 AND v.id=$3)
+      AND NOT EXISTS (
+        SELECT 1 FROM plc_tags saved
+        WHERE saved.factory_id=v.factory AND saved.vehicle_id=v.id AND saved.config->>'signal'=preset->>'signal'
+      )
+    ON CONFLICT DO NOTHING`,[JSON.stringify(presets),factory,id]);
 }
 
 export async function putConnection(client,factory,id,config) {
@@ -62,15 +80,16 @@ export async function writeLegacyPlc(client,factory,id,plc) {
 }
 
 export async function loadPlc(db) {
-  const {rows}=await db.query(`SELECT v.factory,v.id,v.name,f.mode,c.config,c.updated_at,
+  const {rows}=await db.query(`SELECT v.factory,v.id,v.name,f.mode,c.config,c.updated_at,x.details AS transfer,
     COALESCE((SELECT jsonb_agg(t.config ORDER BY t.tag_id) FROM plc_tags t
       WHERE t.factory_id=v.factory AND t.vehicle_id=v.id),'[]') AS tags
     FROM vehicles v JOIN factories f ON f.code=v.factory
       LEFT JOIN plc_connections c ON c.factory_id=v.factory AND c.vehicle_id=v.id
+      LEFT JOIN plc_route_transfer_latches x ON x.factory=v.factory AND x.vehicle=v.id
     WHERE c.config->>'mode' IN ('read-only','read-write') ORDER BY v.factory,v.id`);
   const {rows:layouts}=await db.query(`SELECT l.factory,l.revision,l.body->'nodes' AS nodes,l.body->'edges' AS edges,
     COALESCE((SELECT jsonb_object_agg(r.uid::text,jsonb_build_object('x',r.x,'y',r.y,'id',r.id))
-      FROM rfid_nodes r WHERE r.factory_id=l.factory AND r.active),'{}') AS rfids
+      FROM rfid_nodes r WHERE r.factory_id=l.factory AND r.active AND r.deleted_at IS NULL),'{}') AS rfids
     FROM layouts l WHERE l.factory=ANY($1)`,[[...new Set(rows.map(row=>row.factory))]]);
   return {rows,layouts:new Map(layouts.map(row=>[row.factory,row]))};
 }

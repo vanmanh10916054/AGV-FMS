@@ -150,7 +150,7 @@ export function createCanvas(host,model,update) {
         }
       }
     }
-    for (const node of layout.nodes) if (layerMap.get(nodeLayer(node))?.visible!==false) drawNode(ctx,node);
+    for (const node of layout.nodes) if (!settings.rfidOverlayIds?.has(node.id)&&layerMap.get(nodeLayer(node))?.visible!==false) drawNode(ctx,node);
     for (const zone of layout.zones??[]) if (layerMap.get(zone.layer??'TRAFFIC_ZONE')?.visible!==false) {
       drawEntity(ctx,{type:'polyline',points:zone.points.map(invertY),closed:true},'#e38866');
     }
@@ -158,14 +158,49 @@ export function createCanvas(host,model,update) {
   function drawNode(ctx,node,selected=false) {
     const p=screen(invertY(node));
     if (p.x < -50 || p.x > width+50 || p.y < -30 || p.y > height+30) return;
+    if(node.rfid!==undefined||node.type==='rfid') {
+      drawRfid(ctx,p,{active:true,selected,label:node.label||node.id});
+      return;
+    }
     const color=selected?'#fff0aa':layerMap.get(nodeLayer(node))?.color??'#67bcff';
     ctx.fillStyle='#123442';ctx.strokeStyle=color;ctx.lineWidth=1.7;
     ctx.beginPath();
-    if (node.type==='rfid') {ctx.moveTo(p.x,p.y-6);ctx.lineTo(p.x+6,p.y);ctx.lineTo(p.x,p.y+6);ctx.lineTo(p.x-6,p.y);ctx.closePath();}
-    else if (['machine','charger','call'].includes(node.type)) ctx.rect(p.x-5,p.y-5,10,10);
+    if (['machine','charger','call'].includes(node.type)) ctx.rect(p.x-5,p.y-5,10,10);
     else ctx.arc(p.x,p.y,4,0,TAU);
     ctx.fill();ctx.stroke();ctx.fillStyle=color;ctx.font='11px Consolas, monospace';
     ctx.fillText(node.label||node.id,p.x+9,p.y-8);
+  }
+  function drawRouteArrow(ctx,path) {
+    const points=path.map(screen);
+    let total=0;
+    const spans=points.slice(1).map((b,i)=>{
+      const a=points[i],length=distance(a,b),offset=total;
+      total+=length;
+      return {a,b,length,offset};
+    });
+    if(total<8) return;
+    const center=total*.62;
+    const {a,b,length,offset}=spans.find(span=>span.length&&center<span.offset+span.length);
+    const fraction=(center-offset)/length,angle=Math.atan2(b.y-a.y,b.x-a.x);
+    const x=a.x+(b.x-a.x)*fraction,y=a.y+(b.y-a.y)*fraction;
+    const size=Math.min(11,total*.35);
+    ctx.fillStyle='#ffe094';ctx.beginPath();ctx.moveTo(x,y);
+    ctx.lineTo(x-size*Math.cos(angle-.48),y-size*Math.sin(angle-.48));
+    ctx.lineTo(x-size*Math.cos(angle+.48),y-size*Math.sin(angle+.48));
+    ctx.closePath();ctx.fill();
+  }
+  function drawRfid(ctx,p,mark) {
+    if(p.x < -90||p.x>width+90||p.y < -55||p.y>height+55) return;
+    ctx.beginPath();ctx.arc(p.x,p.y,mark.selected?8:5,0,TAU);
+    ctx.fillStyle=mark.active?'#0e3949':'#283440';
+    ctx.strokeStyle=mark.highlight?'#f9c768':mark.selected?'#bcfbf3':'#69c6df';
+    ctx.lineWidth=mark.selected?2.3:1.5;
+    ctx.fill();ctx.stroke();
+    if(mark.label) {
+      ctx.font='12px Consolas, monospace';ctx.lineWidth=3;ctx.strokeStyle='#0b1521';
+      ctx.strokeText(mark.label,p.x+10,p.y-9);ctx.fillStyle=mark.highlight?'#f8d784':'#b8e2ee';
+      ctx.fillText(mark.label,p.x+10,p.y-9);
+    }
   }
   function drawBase() {
     baseFrame=0;
@@ -230,17 +265,8 @@ export function createCanvas(host,model,update) {
     for(const candidate of s.candidatePaths??[]) {
       over.save();over.setLineDash([5,5]);stroke(over,candidate,'#77a9c1',2);over.restore();
     }
-    for(const path of s.programPaths??[]) {
-      stroke(over,path,'#f9c768',3);
-      if(path.length>1) {
-        const p=screen(path[Math.max(0,Math.floor(path.length/2)-1)]),q=screen(path[Math.floor(path.length/2)]);
-        const direction=Math.atan2(q.y-p.y,q.x-p.x);
-        over.fillStyle='#ffe094';over.beginPath();over.moveTo(q.x,q.y);
-        over.lineTo(q.x-11*Math.cos(direction-.46),q.y-11*Math.sin(direction-.46));
-        over.lineTo(q.x-11*Math.cos(direction+.46),q.y-11*Math.sin(direction+.46));
-        over.closePath();over.fill();
-      }
-    }
+    for(const path of s.programPaths??[]) stroke(over,path,'#f9c768',3);
+    for(const path of s.programPaths??[]) drawRouteArrow(over,path);
     for(const path of s.illustrationPaths??[]) {
       over.save();over.setLineDash([7,5]);stroke(over,path,'#ffc660',2.5);over.restore();
       if(s.directions&&path.length>1) {
@@ -253,23 +279,18 @@ export function createCanvas(host,model,update) {
     for(const path of s.verifiedPaths??[]) stroke(over,path,'#ffc660',3);
     for(const mark of s.programMarkers??[]) {
       const p=screen(mark);
-      if(p.x < -90||p.x>width+90||p.y < -55||p.y>height+55) continue;
-      over.beginPath();over.arc(p.x,p.y,mark.selected?8:5,0,TAU);
-      over.fillStyle=mark.active?'#0e3949':'#283440';
-      over.strokeStyle=mark.highlight?'#f9c768':mark.selected?'#bcfbf3':'#69c6df';
-      over.lineWidth=mark.selected?2.3:1.5;
-      over.fill();over.stroke();
-      if(mark.label) {
-        over.font='12px Consolas, monospace';over.lineWidth=3;over.strokeStyle='#0b1521';
-        over.strokeText(mark.label,p.x+10,p.y-9);over.fillStyle=mark.highlight?'#f8d784':'#b8e2ee';
-        over.fillText(mark.label,p.x+10,p.y-9);
-      }
+      drawRfid(over,p,mark);
     }
     for(const vehicle of s.vehicles??[]) {
       const p=screen(vehicle);
       over.beginPath();over.arc(p.x,p.y,10,0,TAU);
-      over.fillStyle=vehicle.stale?'#687888':'#12c6ad';over.fill();
+      over.fillStyle=vehicle.statusColor??(vehicle.stale?'#687888':'#12c6ad');over.fill();
       over.strokeStyle='#102432';over.lineWidth=2;over.stroke();
+      if(vehicle.statusPath) {
+        over.save();over.translate(p.x-6,p.y-6);over.scale(.5,.5);
+        over.lineWidth=2.6;over.lineCap='round';over.lineJoin='round';
+        over.stroke(new Path2D(vehicle.statusPath));over.restore();
+      }
       if(Number.isFinite(vehicle.heading)) {
         const d=-vehicle.heading*Math.PI/180,x=p.x+24*Math.cos(d),y=p.y+24*Math.sin(d);
         over.strokeStyle='#bdfcf4';over.beginPath();

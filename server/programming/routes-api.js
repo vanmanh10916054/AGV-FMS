@@ -6,7 +6,7 @@ import {routeWriteBatches} from '../plc/memory.js';
 import {generatePlcPreview,gxPreview} from '../../web/programming/encoder.js';
 import {validateRoute} from '../../web/programming/validation.js';
 import {allRfids,validRfidId} from './rfid-store.js';
-import {auditRoute,listRoutes,readMappings,readRoute,saveDraft} from './routes-store.js';
+import {auditRoute,listRoutes,readMappings,readRoute,saveRoute} from './routes-store.js';
 
 const previewKey=(route,batches)=>createHash('sha256').update(JSON.stringify([route.id,route.revision,batches])).digest('hex');
 const routeId=value=>typeof value==='string'&&/^[1-9]\d{0,17}$/.test(value);
@@ -45,9 +45,10 @@ function patchInput(route,body,cards,mapping) {
       (step.pathKey==null||typeof step.pathKey==='string'&&/^(same|[a-f0-9]{16})$/.test(step.pathKey))&&
       (step.sequence===undefined||step.sequence===index+1),'Bước '+(index+1)+' không hợp lệ.');
     const card=members.get(step.rfidId);
-    requireInput(card,'RFID của bước '+(index+1)+' không thuộc nhà máy.');
+    const old=route.steps.find(row=>row.rfidId===step.rfidId&&row.uid===step.uid);
+    requireInput(card||old,'RFID của bước '+(index+1)+' không thuộc nhà máy hoặc đã bị xóa.');
     requireInput(step.uid===undefined||validUID(step.uid),'UID của bước ngoài phạm vi UINT32.');
-    return {sequence:index+1,rfidId:card.id,uid:step.uid??card.uid,action:step.action??null,note:step.note??'',pathKey:step.pathKey??null};
+    return {sequence:index+1,rfidId:step.rfidId,uid:step.uid??card.uid,action:step.action??null,note:step.note??'',pathKey:step.pathKey??null};
   });
   return {name:body.name.trim(),description:body.description??'',layoutVersion:body.layoutVersion,
     selectorDevice:mapping.selectorDevice,selectorValue,steps};
@@ -64,6 +65,16 @@ async function details(db,factory,route) {
   const mappings=await readMappings(db,factory);
   return {published,cards,mapping:mappings[route.group]};
 }
+async function saveValidated(client,route,input,context,actor,event) {
+  const {published,cards,mapping}=context;
+  const validation=validateRoute({...route,...input},published.body,published.revision,cards,mapping);
+  const used=new Set(validation.steps.map(step=>step.rfidId));
+  const geometryPositions=cards.filter(card=>used.has(card.id)).map(({id,x,y,nodeId})=>({id,x,y,nodeId}));
+  const activation=validation.canSavePayload?{steps:validation.steps,mapping,geometryVerified:validation.geometryVerified,
+    geometryPositions,edgeIds:validation.edgeIds,geometryPaths:validation.paths}:null;
+  const saved=await saveRoute(client,route,input,input.steps,actor,{event,activation});
+  return {route:saved,validation};
+}
 const checkRevision=(route,value)=>{
   if(route.revision!==value) conflict('Tuyến đã thay đổi. Tải lại trước khi lưu.');
 };
@@ -78,7 +89,7 @@ export function registerRoutesApi(api,scope,db,plc,mock) {
     if(req.query.view==='published') {
       const {rows:[version]}=await db.query(`SELECT snapshot FROM route_versions
         WHERE factory_id=$1 AND route_id=$2 AND state='published'`,[factory,route.id]);
-      if(!version) throw new HttpError(404,'Tuyến chưa được công bố.');
+      if(!version) throw new HttpError(404,'Tuyến chưa có phiên bản hợp lệ đã lưu.');
       return res.json(version.snapshot);
     }
     res.json(route);
@@ -98,6 +109,7 @@ export function registerRoutesApi(api,scope,db,plc,mock) {
         [factory,group,desired.selectorDevice]);
       await auditRoute(client,factory,null,req.user.username,'MAPPING',{group});
     });
+    if(group==='route') plc.routesChanged?.(factory);
     res.json(desired);
   }));
   api.post('/f/:f/programming/route',scope('engineer',async(req,res,factory)=>{
@@ -113,7 +125,7 @@ export function registerRoutesApi(api,scope,db,plc,mock) {
       const route=await actual(client,factory,row.id);
       if(copyFrom) {
         const copy=await actual(client,factory,copyFrom);
-        return saveDraft(client,route,{...route,description:copy.description},copy.steps,req.user.username,'COPY');
+        return saveRoute(client,route,{...route,description:copy.description},copy.steps,req.user.username,{event:'COPY'});
       }
       await auditRoute(client,factory,row.id,req.user.username,'CREATE');
       return route;
@@ -125,39 +137,18 @@ export function registerRoutesApi(api,scope,db,plc,mock) {
       await factoryLock(client,factory);
       const route=await actual(client,factory,req.params.id);
       checkRevision(route,req.body?.revision);
-      const {published,cards,mapping}=await details(client,factory,route);
-      const input=patchInput(route,req.body,cards,mapping);
+      const context=await details(client,factory,route);
+      const input=patchInput(route,req.body,context.cards,context.mapping);
       await verifySelector(client,route,input.selectorValue);
-      const saved=await saveDraft(client,route,input,input.steps,req.user.username);
-      return {route:saved,validation:validateRoute(saved,published.body,published.revision,cards,mapping)};
+      return saveValidated(client,route,input,context,req.user.username);
     });
+    if(result.route.group==='route') plc.routesChanged?.(factory,result.route.number);
     res.json(result);
   }));
   api.post('/f/:f/programming/route/:id/validate',scope('viewer',async(req,res,factory)=>{
     const route=await actual(db,factory,req.params.id);
     const {published,cards,mapping}=await details(db,factory,route);
     res.json(validateRoute(route,published.body,published.revision,cards,mapping));
-  }));
-  api.post('/f/:f/programming/route/:id/publish',scope('route_publish',async(req,res,factory)=>{
-    const result=await transaction(db,async client=>{
-      await factoryLock(client,factory);
-      const route=await actual(client,factory,req.params.id);
-      checkRevision(route,req.body?.revision);
-      const {published,cards,mapping}=await details(client,factory,route);
-      const validation=validateRoute(route,published.body,published.revision,cards,mapping);
-      if(!validation.canPublish) conflict(validation.issues.find(problem=>problem.severity==='error').message);
-      const version=route.revision+1;
-      const snapshot={...route,steps:validation.steps,status:'published',revision:version,publishedVersion:version,
-        selectorDevice:mapping.selectorDevice,mapping,edgeIds:validation.edgeIds,geometryPaths:validation.paths};
-      await client.query("UPDATE route_versions SET state='archived' WHERE factory_id=$1 AND route_id=$2 AND state='published'",[factory,route.id]);
-      await client.query("INSERT INTO route_versions VALUES($1,$2,$3,'published',$4,$5,now())",
-        [factory,route.id,version,snapshot,req.user.username]);
-      await client.query(`UPDATE routes SET revision=$3,published_version=$3,status='published',updated_by=$4,updated_at=now()
-        WHERE factory_id=$1 AND route_id=$2`,[factory,route.id,version,req.user.username]);
-      await auditRoute(client,factory,route.id,req.user.username,'PUBLISH',{version});
-      return snapshot;
-    });
-    res.json(result);
   }));
   api.get('/f/:f/programming/route/:id/versions',scope('viewer',async(req,res,factory)=>{
     const route=await actual(db,factory,req.params.id);
@@ -175,11 +166,12 @@ export function registerRoutesApi(api,scope,db,plc,mock) {
       const {rows:[past]}=await client.query('SELECT snapshot FROM route_versions WHERE factory_id=$1 AND route_id=$2 AND version=$3',
         [factory,route.id,version]);
       if(!past) throw new HttpError(404,'Không tìm thấy phiên bản tuyến.');
-      const {cards,mapping}=await details(client,factory,route);
-      const input=patchInput(route,past.snapshot,cards,mapping);
+      const context=await details(client,factory,route);
+      const input=patchInput(route,past.snapshot,context.cards,context.mapping);
       await verifySelector(client,route,input.selectorValue);
-      return saveDraft(client,route,input,input.steps,req.user.username,'RESTORE');
+      return (await saveValidated(client,route,input,context,req.user.username,'RESTORE')).route;
     });
+    if(result.group==='route') plc.routesChanged?.(factory,result.number);
     res.json(result);
   }));
   api.post('/f/:f/programming/route/:id/preview',scope('viewer',async(req,res,factory)=>{
@@ -253,8 +245,8 @@ export function registerRoutesApi(api,scope,db,plc,mock) {
           'RFID hoặc Action PLC chưa hợp lệ ở bước '+row.sequence+'.');
         return {sequence:row.sequence,rfidId:card.id,uid:card.uid,action:row.plcAction,note:'',pathKey:null};
       });
-      const draft=await saveDraft(client,current,{...current,layoutVersion:detailsNow.published.revision},
-        steps,req.user.username,'PLC_IMPORT');
+      const draft=await saveRoute(client,current,{...current,layoutVersion:detailsNow.published.revision},
+        steps,req.user.username,{event:'PLC_IMPORT'});
       return draft;
     });
     res.json(result);
@@ -272,9 +264,9 @@ export function registerRoutesApi(api,scope,db,plc,mock) {
       checkRevision(route,req.body?.revision);
       const {rows:[version]}=await client.query(`SELECT snapshot FROM route_versions WHERE factory_id=$1 AND route_id=$2
         AND version=$3 AND state='published'`,[factory,route.id,route.publishedVersion]);
-      if(!version||route.status!=='published'||route.revision!==route.publishedVersion) conflict('Cần lưu và công bố đúng phiên bản trước khi thử Mock.');
+      if(!version||route.status!=='published'||route.revision!==route.publishedVersion) conflict('Cần lưu một phiên bản tuyến hợp lệ trước khi thử Mock.');
       const current=await getLayout(client,factory);
-      if(version.snapshot.layoutVersion!==current.revision) conflict('Phiên bản layout đã thay đổi. Công bố lại tuyến sau khi kiểm tra.');
+      if(version.snapshot.layoutVersion!==current.revision) conflict('Phiên bản layout đã thay đổi. Kiểm tra và lưu lại tuyến.');
       const result=await mock.transfer(factory,version.snapshot,req.body?.scenario??'ok');
       await auditRoute(client,factory,route.id,req.user.username,'MOCK_TRANSFER',{version:route.publishedVersion,status:result.status});
       return result;

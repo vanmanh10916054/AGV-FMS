@@ -1,13 +1,20 @@
-﻿import {navigationGraph} from '../cad/navigation.js';
+﻿import {findPath,navigationGraph} from '../cad/navigation.js';
 import {at,curveParts,distance,invertY,point,TAU,unitRatio} from '../cad/model.js';
 import {lineIntersection,nearestLine} from '../cad/edit.js';
 import {pointOnSegment} from '../geometry.js';
 
 const serialize=points=>points.map(p=>p.x.toFixed(5)+','+p.y.toFixed(5)).join('|');
+const pathLength=points=>points.slice(1).reduce((total,p,i)=>total+distance(points[i],p),0);
 function keyFor(path) {
   let hash=14695981039346656037n;
   for(const c of path) hash=BigInt.asUintN(64,(hash^BigInt(c.charCodeAt(0)))*1099511628211n);
   return hash.toString(16).padStart(16,'0');
+}
+
+function pathItem(path) {
+  const points=path.flatMap((edge,i)=>i?edge.points.slice(1):edge.points);
+  return {id:keyFor(path.map(edge=>edge.edgeId??'').join('/')+serialize(points)),
+    edgeIds:[...new Set(path.flatMap(edge=>edge.edgeId?[edge.edgeId]:[]))],points,length:pathLength(points)};
 }
 
 function cadNetwork(layout,cards) {
@@ -71,14 +78,84 @@ function cadNetwork(layout,cards) {
   return {links,byCard};
 }
 
-function legacyNetwork(layout) {
-  const {links}=navigationGraph(layout);
-  return new Map([...links].map(([id,segments])=>[id,segments.map(segment=>{
-    const count=segment.arc||segment.control?32:segment.via?.length?Math.min(96,segment.via.length*3+1):1;
-    const points=!segment.arc&&!segment.control&&segment.via?.length?[segment.a,...segment.via,segment.b].map(invertY):
+function legacyNetwork(layout,cards) {
+  const graph=navigationGraph(layout);
+  const byCard=new Map(),links=new Map(),records=[];
+  const snap=5*unitRatio('mm',layout.cad?.unit??'mm');
+  for(const segments of graph.links.values()) for(const segment of segments) {
+    const edge=layout.edges[segment.index];
+    if(edge.from!==segment.a.id) continue;
+    const count=segment.arc||segment.control?32:1;
+    const points=count===1?[segment.a,...(segment.via??[]),segment.b].map(invertY):
       Array.from({length:count+1},(_,i)=>invertY(pointOnSegment(segment,i/count)));
-    return {to:segment.b.id,edgeId:segment.id,points};
-  })]));
+    const pieces=[];
+    let offset=0;
+    for(let i=1;i<points.length;i++) {
+      const a=points[i-1],b=points[i],length=distance(a,b);
+      if(length) pieces.push({a,b,offset,index:i-1});
+      offset+=length;
+    }
+    records.push({segment,edge,points,pieces,length:offset,stops:[
+      {key:segment.a.id,distance:0,p:points[0],index:0},
+      {key:segment.b.id,distance:offset,p:points.at(-1),index:points.length-2}
+    ]});
+  }
+  for(const card of cards) {
+    if(graph.nodes.has(card.nodeId)) {byCard.set(card.id,card.nodeId);continue;}
+    const p=invertY(card);
+    let nearest,delta=snap;
+    for(const record of records) for(const piece of record.pieces) {
+      const projected=nearestLine(p,piece),gap=distance(p,projected);
+      if(gap>delta) continue;
+      delta=gap;nearest={record,p:projected,distance:piece.offset+distance(piece.a,projected),index:piece.index};
+    }
+    if(!nearest) continue;
+    const {record,distance:station}=nearest;
+    let stop=record.stops.find(entry=>Math.abs(entry.distance-station)<=snap/50);
+    if(!stop) {
+      stop={key:Symbol(),p:nearest.p,distance:station,index:nearest.index};
+      record.stops.push(stop);
+    }
+    byCard.set(card.id,stop.key);
+  }
+  const add=(from,to,edge)=> {
+    if(!links.has(from)) links.set(from,[]);
+    links.get(from).push({...edge,to});
+  };
+  for(const {segment,edge,points,stops} of records) {
+    stops.sort((a,b)=>a.distance-b.distance);
+    for(let i=1;i<stops.length;i++) {
+      const a=stops[i-1],b=stops[i];
+      const path=[a.p,...points.slice(a.index+1,b.index+1),b.p];
+      const clean=path.filter((p,j)=>j===0||distance(p,path[j-1])>1e-10);
+      if(clean.length<2) continue;
+      add(a.key,b.key,{points:clean,edgeId:segment.id});
+      if(!edge.oneWay) add(b.key,a.key,{points:clean.slice().reverse(),edgeId:segment.id});
+    }
+  }
+  return {byCard,links};
+}
+
+function shortestNetwork(links) {
+  const nodes=new Map(),segments=new Map();
+  for(const [id,edges] of links) {
+    nodes.set(id,null);
+    segments.set(id,edges.map(edge=>{
+      nodes.set(edge.to,null);
+      const length=pathLength(edge.points);
+      return {...edge,a:{id},b:{id:edge.to},length,cost:length,ms:0};
+    }));
+  }
+  for(const id of nodes.keys()) if(!segments.has(id)) segments.set(id,[]);
+  return {nodes,links:segments};
+}
+
+function routesOn(network,start,end) {
+  const choices=alternatives(network.links,start,end);
+  if(!choices.limited&&choices.items.length===1) return {...choices,preferred:choices.items[0]};
+  if(!start||!end) return choices;
+  const shortest=findPath(network.shortest,start,end);
+  return {...choices,preferred:shortest?pathItem(shortest.segments):undefined};
 }
 
 function alternatives(links,start,end) {
@@ -89,10 +166,8 @@ function alternatives(links,start,end) {
   while(stack.length&&limit--&&items.length<7) {
     const frame=stack.at(-1),edges=links.get(frame.at)??[];
     if(frame.at===end) {
-      const points=path.flatMap((edge,i)=>i?edge.points.slice(1):edge.points);
-      const id=keyFor(path.map(edge=>edge.edgeId??'').join('/')+serialize(points));
-      if(!items.some(item=>item.id===id)) items.push({id,edgeIds:path.flatMap(edge=>edge.edgeId?[edge.edgeId]:[]),
-        points,length:points.slice(1).reduce((total,p,i)=>total+distance(points[i],p),0)});
+      const item=pathItem(path);
+      if(!items.some(other=>other.id===item.id)) items.push(item);
       frame.index=edges.length;
     }
     const next=edges[frame.index++];
@@ -104,13 +179,14 @@ function alternatives(links,start,end) {
 }
 
 export function routeGeometry(layout,cards) {
-  const cad=cadNetwork(layout,cards),legacy=legacyNetwork(layout),memo=new Map();
+  const cad=cadNetwork(layout,cards),legacy=legacyNetwork(layout,cards),memo=new Map();
+  for(const network of [cad,legacy]) if(network) network.shortest=shortestNetwork(network.links);
   return (from,to)=>{
     const key=JSON.stringify([from.id,to.id]);
     if(!memo.has(key)) {
       const a=cad?.byCard.get(from.id),b=cad?.byCard.get(to.id);
-      const candidates=a&&b?alternatives(cad.links,a,b):alternatives(legacy,from.nodeId,to.nodeId);
-      memo.set(key,candidates);
+      const physical=a&&b?routesOn(cad,a,b):null;
+      memo.set(key,physical?.preferred?physical:routesOn(legacy,legacy.byCard.get(from.id),legacy.byCard.get(to.id)));
     }
     return memo.get(key);
   };

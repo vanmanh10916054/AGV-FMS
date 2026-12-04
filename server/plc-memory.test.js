@@ -15,7 +15,9 @@ test('Routed private PLC networks accept TCP ports and public targets are reject
   assert.equal(privateEndpoint('192.168.17.121',65536),false);
   const keys=['PLC_DEVELOPMENT_MODE','NODE_ENV','HOST'];
   assert.doesNotThrow(()=>validateEnvironment({NODE_ENV:'production'},keys));
-  assert.throws(()=>validateEnvironment({HOST:'0.0.0.0'},keys),/HOST/);
+  assert.doesNotThrow(()=>validateEnvironment({HOST:'0.0.0.0'},keys));
+  assert.equal(privateEndpoint('0.0.0.0',1025),false);
+  assert.throws(()=>validateEnvironment({HOST:'8.8.8.8'},keys),/HOST/);
 });
 
 test('SLMP 3E write frames, types and route preserve gaps',()=>{

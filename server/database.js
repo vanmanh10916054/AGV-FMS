@@ -4,9 +4,11 @@ import pg from 'pg';
 import {isIP} from 'node:net';
 import {migrate} from './store.js';
 import {migrateCad} from './cad-store.js';
+import {migrateAgvStatus} from './agv-status.js';
 import {migratePlc} from './plc/store.js';
 import {migratePlcAllowlist} from './plc/allowlist.js';
 import {migrateProgramming} from './programming/store.js';
+import {migrateRouteTransfers} from './plc/route-transfer.js';
 import {migrateRoutes} from './programming/routes-store.js';
 import {migrateActivity} from './programming/activity.js';
 import {migrateDrawings} from './drawings.js';
@@ -92,9 +94,11 @@ export async function migrateDatabase(db,password) {
   await migrate(db,legacy,password);
   await migrateCad(db);
   await migratePlc(db);
+  await migrateAgvStatus(db);
   await migratePlcAllowlist(db);
   await migrateProgramming(db);
   await migrateRoutes(db);
+  await migrateRouteTransfers(db);
   await migrateActivity(db);
   await migrateDrawings(db);
 }

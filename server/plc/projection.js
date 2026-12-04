@@ -5,7 +5,7 @@ export const keyFor=(factory,id)=>JSON.stringify([factory,id]);
 const isNumeric=value=>typeof value==='number'&&Number.isFinite(value);
 export const isOn=value=>value===true||(isNumeric(value)&&value!==0);
 
-export function plcVehicle(agent,layout,now=Date.now()) {
+export function plcVehicle(agent,layout,now=Date.now(),resolveStatus=()=>null) {
   const {row,items,client,lastOK,position,config}=agent;
   const verified=client?.connected&&agent.verifiedConnection===client.diagnostics().connections;
   const online=Boolean(agent.active&&(verified||agent.waiting)&&lastOK&&now-lastOK<=Math.max(2500,
@@ -27,21 +27,15 @@ export function plcVehicle(agent,layout,now=Date.now()) {
   if(mapped) agent.mappedRfid=agent.lastRfid;
   if(at) agent.position={node:at.id,rfid,confirmedAt:current.timestamp};
   const confirmed=agent.position??position;
-  let status='unknown';
-  const rawState=good('status');
-  const state=typeof rawState==='boolean'?Number(rawState):rawState;
+  const statusCode=good('status');
+  const statusDefinition=Number.isInteger(statusCode)?resolveStatus(row.factory,row.id,statusCode):null;
+  const status=online?(statusDefinition?.group??'unknown'):'offline';
   const soc=good('soc');
-  const fault=bySignal.get('soc')?.quality==='BAD'&&bySignal.get('soc')?.timestamp;
-  if(!online) status='offline';
-  else if(isOn(good('emergencyStop'))||isOn(good('overload'))||isOn(good('errorCode'))||fault||state===config.statusFault) status='fault';
-  else if(isOn(good('charging'))||state===config.statusCharging) status='charging';
-  else if(isOn(good('running'))||state===config.statusRunning||(config.legacyRfid&&isNumeric(state)&&state!==0)) status='busy';
-  else if(isOn(good('stopped'))||isOn(good('waiting'))||state===config.statusIdle) status='idle';
   const edges=layout?.edges??[];
   const routeIndex=Number.isInteger(code)&&code>=0?edges.findIndex(edge=>edge.plcCode===code&&edge.enabled!==false):-1;
   const route=edges[routeIndex];
   return {
-    id:row.id,factory:row.factory,name:row.name,source:'plc',online,status,plcMode:config?.mode,
+    id:row.id,factory:row.factory,name:row.name,source:'plc',online,status,statusCode,statusDefinition,plcMode:config?.mode,
     connectionQuality:online?(current?.quality==='STALE'?'stale':'online'):lastOK&&client?.connected?'stale':'offline',
     lastRfid:agent.lastRfid,
     mappedRfid:layout?.rfids?.[agent.mappedRfid?.uid]?agent.mappedRfid:undefined,

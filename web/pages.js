@@ -1,7 +1,9 @@
 import {
   $, badge, battery, empty, escape as e, icon, link, option, panel, roles,
-  shortDate, statuses, table, vehicleStatus
+  shortDate, statuses, table, iconPath, vehicleBadge, vehicleStatus
 } from './ui.js';
+import {mountRouteTransfers} from './programming/route-transfers.js';
+import {mountAgvStatus} from './agv-status-page.js';
 import {mountPlcSettings,mountAgvDetail,mountPlcJournal,positionLabel} from './plc-pages.js';
 import {mountRfidPage} from './programming/rfid.js';
 import {mountRoutePage} from './programming/routes.js';
@@ -33,6 +35,7 @@ export const groups = [
   ]],
   ['PLC',[
     ['plc','Kết nối PLC','plc','Cấu hình kết nối Mitsubishi FX5U theo từng AGV.'],
+    ['route-transfers','Cấp tuyến tự động','traffic','Theo dõi yêu cầu D20 và kết quả truyền tuyến từ backend.'],
     ['plc-sync','PLC Read/Write','plc','Xem trước và đọc đối chiếu dữ liệu tuyến.'],
     ['sync-history','Lịch sử đồng bộ','tasks','Kết quả đọc đối chiếu và thử Mock theo nhà máy.'],
     ['tags','Quản lý tag PLC','layers','Ánh xạ thanh ghi, chu kỳ đọc và mẫu tag theo nhà máy.'],
@@ -47,6 +50,7 @@ export const groups = [
     ['vehicles','Quản lý AGV','agv','Thêm AGV và quản lý thiết bị theo nhà máy.'],
     ['factories','Quản lý nhà máy','factory','Xem các nhà máy bạn có quyền truy cập.'],
     ['accounts','Quản lý tài khoản','users','Cấp và thu hồi quyền tại từng nhà máy.'],
+    ['agv-status','Cài đặt trạng thái AGV','settings','Bảng mã PLC và lịch sử trạng thái theo AGV.'],
     ['settings','Cài đặt hệ thống','settings','Quản lý chế độ hoạt động và tốc độ mô phỏng.']
   ]]
 ];
@@ -59,7 +63,7 @@ const submit = label => '<button type="submit" class="primary">' + e(label) + '<
 const field = (label,name,attributes = '') => '<label>' + e(label) + '<input name="' + name + '" ' + attributes + '></label>';
 const select = (label,name,options,required = true) => '<label>' + e(label) + '<select name="' + name + '"' + (required ? ' required' : '') + '>' + options + '</select></label>';
 const form = (id,html) => '<form id="' + id + '" class="form-grid">' + html + '</form>';
-const mark = vehicle => badge(...vehicleStatus(vehicle).slice(0,2));
+const mark = vehicleBadge;
 function roleChecks(names, selected = [], disabled = false, allowAdmin = true) {
   return '<span class="inline-checks">' + Object.entries(roles).filter(([key]) => allowAdmin || key !== 'admin').map(([key,label]) =>
     '<label><input type="checkbox" name="' + e(names) + '" value="' + key + '"' + (selected.includes(key) ? ' checked' : '') +
@@ -89,17 +93,25 @@ export function renderPage(id,ctx) {
     installRfidPlacement(cad,commands);
     const target=document.createElement('section');
     target.className='panel drawing-manager';
-    content.prepend(target);
+    content.append(target);
     const drawings=mountDrawingArchive(target,ctx);
     return {update:cad.update,isDirty:cad.dirty,dispose(){drawings.dispose();cad.dispose();}};
   }
   if(id==='rfids') {
-    content.innerHTML=heading+slot('program-page');
-    return mountRfidPage($('program-page'),ctx);
+    content.innerHTML=slot('program-page');
+    return mountRfidPage($('program-page'),ctx,heading);
   }
   if(id==='programming') {
-    content.innerHTML=heading+slot('program-page');
+    content.innerHTML=slot('program-page');
     return mountRoutePage($('program-page'),ctx);
+  }
+  if(id==='route-transfers') {
+    content.innerHTML=heading+slot('route-transfer-page');
+    return mountRouteTransfers($('route-transfer-page'),ctx);
+  }
+  if(id==='agv-status') {
+    content.innerHTML=heading+slot('agv-status-page');
+    return mountAgvStatus($('agv-status-page'),ctx);
   }
   if(id==='plc-monitor') {
     content.innerHTML=heading+slot('sync-page');
@@ -128,14 +140,16 @@ export function renderPage(id,ctx) {
 
   function mountLiveMap() {
         const scene=mountProgrammingMap($('map-host'),ctx.state.layout,{onVehicle:ctx.openVehicle});
-        let layoutRevision=ctx.state.revision,cards=[],dead=false;
+        let layoutRevision=ctx.state.revision,rfidRevision=ctx.state.rfidRevision,cards=[],dead=false;
         const loadCards=()=>ctx.run(async()=>{
           const loaded=await ctx.api('/rfids');if(!dead) {cards=loaded;scene.cards(cards);}
         });
         void loadCards();
         map={
-          updateLayout(layout,revision){
-            if(layoutRevision!==revision) {layoutRevision=revision;scene.updateModel(layout);void loadCards();}
+          updateLayout(layout,revision,cardRevision){
+            const layoutChanged=layoutRevision!==revision;
+            if(layoutChanged) {layoutRevision=revision;scene.updateModel(layout);}
+            if(layoutChanged||rfidRevision!==cardRevision) {rfidRevision=cardRevision;void loadCards();}
           },
           updateFleet(vehicles){
             const byUid=new Map(cards.filter(card=>card.active).map(card=>[card.uid,card]));
@@ -144,10 +158,12 @@ export function renderPage(id,ctx) {
               const {source,currentRfid,positionQuality,activeRoute,selectedRoute}=vehicle;
               const point=source==='plc'?byUid.get(vehicle.mappedRfid?.uid??vehicle.lastRfid?.uid)??ctx.state.layout.nodes.find(node=>node.id===vehicle.node):
                 vehicle.position??ctx.state.layout.nodes.find(node=>node.id===vehicle.node);
-              if(point) live.push({...invertY(point),id:vehicle.id,stale:source==='plc'&&(positionQuality!=='GOOD'||vehicle.positionUnknown),
+              const status=vehicleStatus(vehicle);
+              if(point) live.push({...invertY(point),id:vehicle.id,statusColor:status.color,statusPath:source==='plc'?iconPath(status.icon):null,
+                stale:source==='plc'&&(positionQuality!=='GOOD'||vehicle.positionUnknown),
                 heading:source==='plc'&&positionQuality==='GOOD'&&!vehicle.positionUnknown?vehicle.heading:undefined,
-                label:vehicle.name+(vehicle.battery===undefined?'':' · '+vehicle.battery+'%')+
-                  (activeRoute?' · '+activeRoute.name:selectedRoute?' · D20 '+selectedRoute:'')});
+                label:vehicle.name+(source==='plc'?' · '+status.name:'')+(vehicle.battery===undefined?'':' · '+vehicle.battery+'%')+
+                  (activeRoute?' · '+activeRoute.name:selectedRoute?' · Route '+selectedRoute:'')});
               if(positionQuality==='GOOD'&&byUid.has(currentRfid)) highlights.push(currentRfid);
               if(activeRoute?.geometryPaths?.length) highlightedPaths.push(...activeRoute.geometryPaths);
               else if(activeRoute?.edgeIds?.length) activeRoute.edgeIds.forEach(id=>activeEdges.add(id));
@@ -175,12 +191,14 @@ export function renderPage(id,ctx) {
         panel('Trạng thái đội xe','agv',slot('fleet-preview'),link('fleet','Xem tất cả'))+'</div>';
       onEnter = mountLiveMap;
       onUpdate = state => {
-        const counts = Object.fromEntries(Object.keys(statuses).map(key => [key,0]));
+        const counts = {...Object.fromEntries(Object.keys(statuses).map(key => [key,0])),other:0};
         for (const vehicle of state.vehicles) {
           if(!vehicle.online) counts.offline++;
           else if(Object.hasOwn(counts,vehicle.status)) counts[vehicle.status]++;
+          else counts.other++;
         }
-        const cards = [['Tổng số xe','teal','agv',state.vehicles.length],...Object.entries(statuses).map(([key,values]) => [...values,counts[key]])];
+        const cards = [['Tổng số xe','teal','agv',state.vehicles.length],...Object.entries(statuses).map(([key,values]) => [...values,counts[key]]),
+          ...(counts.other?[['Khác / chưa định nghĩa','gray','alert',counts.other]]:[])];
         $('metrics').innerHTML = cards.map(([label,tone,glyph,count]) => '<article class="metric"><span>' + label +
           '</span><strong>' + String(count).padStart(2,'0') + '</strong><span class="metric-icon tone-'+tone+'">'+icon(glyph)+'</span></article>').join('');
         $('fleet-preview').innerHTML = state.vehicles.length ? '<div class="fleet-stack">' + state.vehicles.slice(0,6).map(vehicle =>
@@ -208,13 +226,13 @@ export function renderPage(id,ctx) {
       };
       break;
     case 'map':
-      html = panel('Sơ đồ tuyến và vị trí AGV','map',slot('map-host'))+
+      html = '<div class="map-workspace">'+heading+panel('Sơ đồ tuyến và vị trí AGV','map',slot('map-host'),'','map-panel')+'</div>'+
         panel('Vị trí từng AGV','agv',slot('map-positions'));
       onEnter = mountLiveMap;
       onUpdate=state=>{
         const html=table(['AGV','Vị trí','RFID hiện tại','RFID tiếp theo','Tuyến','Pin','Trạng thái','Mã lỗi','Kết nối'],state.vehicles.map(vehicle=>[
           mono(vehicle.id),e(positionLabel(vehicle)),mono(vehicle.currentRfid),mono(vehicle.activeRoute?.nextRfid??vehicle.targetRfid??vehicle.targetNode),
-          e(vehicle.activeRoute?.name??(vehicle.selectedRoute?'D20 · '+vehicle.selectedRoute:'—')),battery(vehicle.battery),
+          e(vehicle.activeRoute?.name??(vehicle.selectedRoute?'Route '+vehicle.selectedRoute:'—')),battery(vehicle.battery),
           mark(vehicle),mono(vehicle.telemetry?.find(tag=>tag.signal==='errorCode'&&tag.quality==='GOOD')?.value),
           e({online:'Online',offline:'Offline',stale:'Stale',simulation:'Simulation'}[vehicle.connectionQuality]??'—')
         ]),'Chưa có AGV.');
@@ -331,12 +349,12 @@ export function renderPage(id,ctx) {
       break;
   }
 
-  content.innerHTML = heading + html;
+  content.innerHTML = (id==='map'?'':heading) + html;
   onEnter?.();
   const update = state => {
     ctx.state = state;
     if (map && state.layout) {
-      map.updateLayout(state.layout,state.revision);
+      map.updateLayout(state.layout,state.revision,state.rfidRevision);
       map.updateFleet(state.vehicles);
     }
     onUpdate?.(state);

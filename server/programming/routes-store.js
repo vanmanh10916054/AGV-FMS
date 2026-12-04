@@ -1,4 +1,6 @@
-import {transaction} from '../store.js';
+import {getLayout,transaction} from '../store.js';
+import {allRfids} from './rfid-store.js';
+import {validateRoute} from '../../web/programming/validation.js';
 import {groups,routeName} from '../../web/programming/model.js';
 
 export async function seedRoutes(client,factory) {
@@ -92,19 +94,45 @@ export async function auditRoute(db,factory,id,author,event,details={}) {
   await db.query('INSERT INTO route_audit_logs(factory_id,route_id,actor,event,details) VALUES($1,$2,$3,$4,$5)',
     [factory,id,author,event,details]);
 }
-export async function saveDraft(db,route,input,steps,actor,event='SAVE') {
+export async function syncRouteRfidUids(db,factory,changed,actor) {
+  const byId=new Map(changed.map(card=>[card.id,card.uid]));
+  const {rows}=await db.query(`SELECT DISTINCT r.route_id::text AS id FROM routes r
+    JOIN route_steps s USING (factory_id,route_id) WHERE r.factory_id=$1 AND r.status<>'archived'
+    AND s.rfid_id=ANY($2::uuid[])`,[factory,[...byId.keys()]]);
+  if(!rows.length) return;
+
+  const layout=await getLayout(db,factory);
+  const cards=await allRfids(db,factory);
+  const mappings=await readMappings(db,factory);
+  for(const {id} of rows) {
+    const route=await readRoute(db,factory,id);
+    const steps=route.steps.map(step=>{
+      const uid=byId.get(step.rfidId);
+      return uid===undefined||step.uid===uid?step:{...step,uid};
+    });
+    if(steps.every((step,i)=>step===route.steps[i])) continue;
+    const {canSavePayload,geometryVerified,issues}=validateRoute({...route,steps},layout.body,layout.revision,cards,mappings[route.group]);
+    await saveRoute(db,route,route,steps,actor,{event:'RFID_UID_UPDATED',audit:{canSavePayload,geometryVerified,issues}});
+  }
+}
+
+export async function saveRoute(db,route,input,steps,actor,{event='SAVE',activation=null,audit={}}={}) {
   const {factory,id}=route;
+  const state=activation?'published':'draft';
   await db.query(`UPDATE routes SET name=$3,description=$4,layout_version=$5,selector_device=$6,selector_value=$7,
-    revision=revision+1,status='draft',updated_by=$8,updated_at=now() WHERE factory_id=$1 AND route_id=$2`,
-  [factory,id,input.name,input.description,input.layoutVersion,input.selectorDevice,input.selectorValue,actor]);
+    revision=revision+1,status=$9,published_version=CASE WHEN $9='published' THEN revision+1 ELSE published_version END,
+    updated_by=$8,updated_at=now() WHERE factory_id=$1 AND route_id=$2`,
+  [factory,id,input.name,input.description,input.layoutVersion,input.selectorDevice,input.selectorValue,actor,state]);
   await db.query('DELETE FROM route_steps WHERE factory_id=$1 AND route_id=$2',[factory,id]);
   if(steps.length) await db.query(`INSERT INTO route_steps(factory_id,route_id,sequence,rfid_id,uid,action_code,note,path_key)
     SELECT $1,$2,sequence,"rfidId",uid,action,note,"pathKey" FROM jsonb_to_recordset($3)
     AS s(sequence integer,"rfidId" uuid,uid bigint,action integer,note text,"pathKey" text)`,
   [factory,id,JSON.stringify(steps)]);
   const saved=await readRoute(db,factory,id);
-  await db.query("INSERT INTO route_versions(factory_id,route_id,version,state,snapshot,author) VALUES($1,$2,$3,'draft',$4,$5)",
-    [factory,id,saved.revision,saved,actor]);
-  await auditRoute(db,factory,id,actor,event,{revision:saved.revision});
+  if(activation) await db.query("UPDATE route_versions SET state='archived' WHERE factory_id=$1 AND route_id=$2 AND state='published'",[factory,id]);
+  const snapshot=activation?{...saved,...activation}:saved;
+  await db.query('INSERT INTO route_versions(factory_id,route_id,version,state,snapshot,author) VALUES($1,$2,$3,$4,$5,$6)',
+    [factory,id,saved.revision,state,snapshot,actor]);
+  await auditRoute(db,factory,id,actor,event,{revision:saved.revision,activeVersion:saved.publishedVersion,...audit});
   return saved;
 }

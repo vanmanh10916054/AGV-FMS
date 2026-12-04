@@ -9,7 +9,7 @@ const action=(name,icon,color)=>({name,icon,color,description:'Mã chức năng 
 export const actions={
   1:action('Rẽ trái','↰','#67a7fe'),2:action('Trái 10s GT','↰','#67a7fe'),3:action('Trái 10s TT','↰','#67a7fe'),
   4:action('Trái 5s phải 5s','↔','#67a7fe'),5:action('Rẽ phải','↱','#43d69a'),6:action('Phải 10s GT','↱','#43d69a'),
-  7:action('Phải 10s TT','↱','#43d69a'),8:action('Phải 5s trái 5s','↔','#43d69a'),9:action('Chỉ thẳng','↑','#31ceb9'),
+  7:action('Phải 10s TT','↱','#43d69a'),8:action('Phải 5s trái 5s','↔','#43d69a'),9:action('Đi thẳng','↑','#31ceb9'),
   10:action('Giảm tốc','↓','#f7bd66'),11:action('Giảm tốc 10s','↓','#f7bd66'),12:action('Nhả hàng','⇩','#c29bf4'),
   13:action('Dừng','■','#fb7d87'),14:action('Dừng 100s','■','#fb7d87')
 };

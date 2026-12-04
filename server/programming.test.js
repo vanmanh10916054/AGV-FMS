@@ -55,8 +55,17 @@ test('route validation uses directed graph travel through intermediate nodes and
   const route={factory,group:'route',number:1,selectorValue:1,layoutVersion:4,steps:[
     {rfidId:'I1',uid:0,action:1},{rfidId:'I2',uid:4294967295,action:5},{rfidId:'I2',uid:4294967295,action:13}
   ]};
-  const result=validateRoute(route,layout,4,cards,mapping);
+  const readyMapping={...mapping,unused:'value',unusedRfid:0,unusedAction:0};
+  const result=validateRoute(route,layout,4,cards,readyMapping);
+  assert.equal(validateRoute(route,layout,4,cards,mapping).canPublish,false);
   assert.equal(result.canPublish,true);
+  const sameUidElsewhere={...cards[1],id:'I3',factory:'NM2'};
+  const sameCard=validateRoute(route,layout,4,[...cards,cards[1],sameUidElsewhere],readyMapping);
+  assert.equal(sameCard.canPublish,true);
+  const physicalDuplicate=validateRoute(route,layout,4,[...cards,{...sameUidElsewhere,factory}],readyMapping);
+  assert.deepEqual(physicalDuplicate.issues.filter(issue=>issue.code==='duplicateUID').map(issue=>issue.step),[2,3]);
+  const mismatched=validateRoute({...route,steps:[route.steps[0],{...route.steps[1],uid:123},route.steps[2]]},layout,4,cards,readyMapping);
+  assert.deepEqual(mismatched.issues.filter(issue=>issue.code==='binding').map(issue=>issue.step),[2]);
   assert.deepEqual(result.edgeIds,['E1','E2']);
   assert.equal(validateRoute({...route,steps:[...route.steps].reverse()},layout,4,cards,mapping).canPublish,false);
   assert.equal(validateRoute(route,layout,5,cards,mapping).canPublish,false);

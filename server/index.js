@@ -9,8 +9,9 @@ import {can} from './store.js';
 import {listenerUrl,lockDatabase,migrateDatabase,openDatabase,publishDatabaseOwner,unlockDatabase} from './database.js';
 import {registerDevelopment} from './development.js';
 import {createMockRouteTransfer} from './programming/mock-transfer.js';
+import {createAgvStatuses} from './agv-status.js';
 import {createPlcService} from './plc/service.js';
-import {localBrowserHost} from './plc/memory.js';
+import {localBrowserHost,loopbackHost,privateEndpoint} from './plc/memory.js';
 import {EnvironmentError, environment} from '../scripts/env.js';
 
 let config;
@@ -22,6 +23,13 @@ try {
   process.exit(1);
 }
 const {DATABASE_URL, JWT_SECRET, ADMIN_PASSWORD, HOST, PORT} = config;
+
+function allowsBrowser(req) {
+  if(HOST!=='0.0.0.0') return localBrowserHost(req.headers.host,HOST);
+  const {localAddress,remoteAddress}=req.socket;
+  return (loopbackHost(remoteAddress)||privateEndpoint(remoteAddress,1))&&
+    localBrowserHost(req.headers.host,localAddress);
+}
 const stopping=new AbortController();
 let stopServer,started=false;
 function requestShutdown() {
@@ -40,7 +48,9 @@ const safeCode=error=>typeof error?.code==='string'&&/^[A-Z0-9_]{1,32}$/.test(er
 db.on('error',error=>console.error('PostgreSQL:',safeCode(error)));
 
 async function startApplication(lease) {
-  const plc = createPlcService(db,{endpoints:config.PLC_ALLOWED_ENDPOINTS,
+  const statuses=createAgvStatuses(db);
+  await statuses.reload();
+  const plc = createPlcService(db,{statuses,endpoints:config.PLC_ALLOWED_ENDPOINTS,
     maxConnections:config.PLC_MAX_CONNECTIONS,maxRequests:config.PLC_MAX_REQUESTS,
     historyInterval:config.PLC_HISTORY_INTERVAL_MS,retentionDays:config.PLC_HISTORY_RETENTION_DAYS});
   stopping.signal.throwIfAborted();
@@ -49,7 +59,7 @@ async function startApplication(lease) {
   const app = express();
   app.set('env', config.NODE_ENV);
   app.disable('x-powered-by');
-  app.use((req,res,next)=>localBrowserHost(req.headers.host,HOST)?next():res.sendStatus(403));
+  app.use((req,res,next)=>allowsBrowser(req)?next():res.sendStatus(403));
   app.use((req, res, next) => {
     res.set({
       'X-Content-Type-Options': 'nosniff',
@@ -58,7 +68,7 @@ async function startApplication(lease) {
     });
     next();
   });
-  app.use('/api', express.json({limit: '12mb'}), createApi(db, runtime, JWT_SECRET, authenticate,plc,createMockRouteTransfer()));
+  app.use('/api', express.json({limit: '12mb'}), createApi(db, runtime, JWT_SECRET, authenticate,plc,createMockRouteTransfer(),statuses));
   const stopDevelopment=registerDevelopment(app,config.DEV_RELOAD==='1'&&config.NODE_ENV==='development');
   const pdfRoot=new URL('../',import.meta.resolve('pdfjs-dist/build/pdf.mjs'));
   for(const name of ['pdf.min.mjs','pdf.worker.min.mjs']) {
@@ -85,7 +95,7 @@ async function startApplication(lease) {
 
   const server=createServer(app);
   const ws = new WebSocketServer({server, path: '/ws', maxPayload: config.WS_MAX_PAYLOAD_BYTES, perMessageDeflate: false,
-    verifyClient:({req})=>localBrowserHost(req.headers.host,HOST)});
+    verifyClient:({req})=>allowsBrowser(req)});
   // ws forwards the HTTP listen error. The listening promise handles startup failures.
   ws.on('error',()=>{});
   ws.on('connection', socket => {

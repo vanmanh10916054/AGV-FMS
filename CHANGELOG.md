@@ -2,6 +2,26 @@
 
 ## V0.4.4
 
+- Cho phép PLC bàn thử độc lập cấp tuyến theo D20 với handshake để trống khi đã xác nhận đủ hai vùng ghi. Giữ bảo vệ endpoint, xác thực phiên bản tuyến, kiểm tra D20, đọc lại và chống ghi lặp. Kết nối vận hành tiếp tục dùng handshake.
+
+- Phân biệt UID cũ trên bước tuyến với UID trùng giữa các thẻ vật lý. Bổ sung điền nhanh PLC Mapping để đối chiếu trước khi lưu. Phiên bản tuyến hợp lệ mới có thể xử lý lại lần ghi lỗi khi D20 giữ nguyên và PLC xác nhận sẵn sàng.
+
+- Lưu RFID trực tiếp và tự đóng bảng chỉnh sửa. Đồng bộ UID vào bản chỉnh sửa của các tuyến theo ID thẻ, kiểm tra lại dữ liệu và giữ nguyên phiên bản dùng để cấp xuống PLC. RFID dùng ký hiệu chung trên các bản đồ.
+
+- Mở trình sửa tại RFID trong bản đồ. Trang lập trình tuyến liệt kê mọi bước dùng thẻ và đồng bộ sửa, thêm, chèn, sao chép hoặc xóa với bảng tuyến. Trang Quản lý RFID sửa thuộc tính vật lý, hiển thị tuyến bị ảnh hưởng và giữ lịch sử khi xóa.
+- Tách cảnh báo hình học khỏi lỗi dữ liệu PLC. Hiển thị UID cũ và lỗi mapping ở luồng cấp tuyến. AGV vận hành cần hình học đã xác nhận. PLC bàn thử độc lập vẫn cần mapping, vùng ghi, handshake và đọc lại khớp.
+- Trang Cấp tuyến tự động hiển thị IP và kết quả đọc lại. Trước khi ghi, đối chiếu Request và xác nhận Busy, Done, Error đều bằng 0.
+
+- Hợp nhất lưu và đưa tuyến vào sử dụng. Lưu hoặc khôi phục tuyến hợp lệ sẽ tạo phiên bản vận hành mới trong cùng giao dịch. Giữ phiên bản hợp lệ trước đó khi bản sửa có lỗi và đánh giá lại D20 đang giữ nguyên sau khi lưu.
+
+- Tách nhận D20 từ polling khỏi quyền ghi tuyến. Kết nối Real Read/Write tự kiểm tra yêu cầu khi khởi động và khi kết nối lại, đối chiếu bộ nhớ PLC trước khi ghi, và hiển thị nguyên nhân chờ hoặc bị chặn.
+
+- Backend tự cấp phiên bản tuyến đã công bố theo D20, với handshake theo AGV, chống ghi lặp qua restart, Batch Write, readback và lịch sử truyền. PLC Preview tiếp tục dùng để đối chiếu.
+
+- Bảng diễn giải AGV_Status UINT16 lưu trong PostgreSQL. Có sẵn 10 mã D38 mặc định, cấu hình theo hệ thống, nhà máy hoặc AGV, lịch sử và cập nhật realtime qua WebSocket.
+
+- Tạo sẵn bốn tag cho AGV mới ở mọi nhà máy: Battery D34, AGV_Status D38, Current_RFID D100 UINT32 và Route_ID D20. Bổ sung tín hiệu còn thiếu trên xe hiện có và giữ địa chỉ đã tùy chỉnh. Tag RFID dùng hai word liên tiếp và hiển thị UID thập phân.
+
 - Gộp thao tác RFID và Action vào bảng tuyến. Thêm cột kỹ thuật tùy chọn, cảnh báo theo nhóm và mô phỏng theo hình học với Chạy, Tạm dừng, Dừng và tốc độ.
 - Dùng Canvas chung trên các trang bản đồ. Hỗ trợ toàn màn hình, cuộn bảng riêng và kéo chiều cao.
 - Theo đường LINE, POLYLINE và ARC qua các điểm kết nối. Chọn nhánh khi có nhiều đường và lưu lựa chọn trong từng bước. Bản nháp hỗ trợ Action chưa xác nhận.

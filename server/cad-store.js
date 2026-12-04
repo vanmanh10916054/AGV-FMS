@@ -71,6 +71,31 @@ async function recordPublication(client,factory,body,author) {
   return published.revision;
 }
 
+export async function updatePublishedRfid(client,factory,current,card,author) {
+  const keys=['x','y','layer','uid','name','heading','notes'];
+  if(card&&keys.every(key=>current[key]===card[key])) return;
+  const {body}=await getLayout(client,factory);
+  const original=body.nodes.find(node=>node.id===current.nodeId&&node.rfid===current.uid);
+  if(!original) conflict('Liên kết RFID với Layout đã thay đổi. Tải lại trước khi lưu.');
+  const target={...original};
+  if(card) Object.assign(target,{x:card.x,y:card.y,rfid:card.uid,label:card.name,layer:card.layer,heading:card.heading,notes:card.notes});
+  else delete target.rfid;
+  const nodes=body.nodes.map(node=>node.id===target.id?target:node);
+  const edges=original.x===target.x&&original.y===target.y?body.edges:moveNodeArcs(body.edges,nodes,target.id);
+  const next={...body,nodes,edges};
+  layoutInput(next);
+  await recordPublication(client,factory,next,author);
+}
+function moveNodeArcs(edges,nodes,id) {
+  const byId=new Map(nodes.map(node=>[node.id,node]));
+  return edges.map(edge=>{
+    if(!edge.arc||edge.from!==id&&edge.to!==id) return edge;
+    const midpoint=at(edge.arc.c,edge.arc.r,edge.arc.start+edge.arc.sweep/2);
+    const arc=arcThrough(byId.get(edge.from),midpoint,byId.get(edge.to));
+    return arc?{...edge,arc}:{...edge,arc:undefined,control:midpoint};
+  });
+}
+
 export async function stageRfid(client,factory,published,card,author) {
   const draft=await readDraft(client,factory);
   if(draft?.body&&draft.base_revision!==published.revision) conflict('Bản nháp CAD dựa trên phiên bản cũ. Cập nhật nháp trước khi thêm RFID.');
@@ -81,17 +106,11 @@ export async function stageRfid(client,factory,published,card,author) {
   if(possible&&possible.id!==id) conflict('UID đã gắn tại một điểm khác trong bản nháp CAD.');
   const original=layout.nodes.find(node=>node.id===id);
   if(original?.rfid!==undefined&&original.rfid!==card.uid) conflict('Điểm đã gắn UID khác trong bản nháp CAD.');
-  const updated={...original,id,x:card.x,y:card.y,rfid:card.uid,type:original?.type??card.type,
+  const updated={...original,id,x:card.x,y:card.y,rfid:card.uid,type:original?.type??'rfid',
     label:card.name,layer:card.layer,heading:card.heading,notes:card.notes};
   if(original) layout.nodes=layout.nodes.map(node=>node.id===id?updated:node);
   else layout.nodes=[...layout.nodes,updated];
-  const nodes=new Map(layout.nodes.map(node=>[node.id,node]));
-  if(original&&(original.x!==updated.x||original.y!==updated.y)) layout.edges=layout.edges.map(edge=>{
-    if(!edge.arc||edge.from!==id&&edge.to!==id) return edge;
-    const midpoint=at(edge.arc.c,edge.arc.r,edge.arc.start+edge.arc.sweep/2);
-    const arc=arcThrough(nodes.get(edge.from),midpoint,nodes.get(edge.to));
-    return arc?{...edge,arc}:{...edge,arc:undefined,control:midpoint};
-  });
+  if(original&&(original.x!==updated.x||original.y!==updated.y)) layout.edges=moveNodeArcs(layout.edges,layout.nodes,id);
   layoutInput(layout,true);
   const saved=await replaceDraft(client,factory,layout,published.revision,author);
   return {nodeId:id,draftRevision:saved.revision,publishedRevision:published.revision};

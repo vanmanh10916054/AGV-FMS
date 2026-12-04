@@ -22,6 +22,9 @@ test('environment template covers project settings and deliberately requires cre
 
 test('environment defaults enable Simulation and preserve WebSocket behavior', () => {
   const config = validateEnvironment(required);
+  assert.equal(config.HOST, '127.0.0.1');
+  assert.equal(validateEnvironment({...required, HOST:'0.0.0.0'}).HOST, '0.0.0.0');
+  assert.throws(()=>validateEnvironment({...required, HOST:'8.8.8.8'}),/HOST/);
   assert.equal(config.PLC_MODE, 'simulation');
   assert.equal(config.PLC_WRITE_ENABLED, 'false');
   assert.equal(config.PLC_ALLOWED_ENDPOINTS, '');

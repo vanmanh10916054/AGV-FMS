@@ -6,7 +6,7 @@ import {appendRoutes,diagnoseGraph,edgeId,navTypes} from './navigation.js';
 import {at,arcThrough,distance,finitePoint,invertY,layerFor,newId,point,round} from './model.js';
 
 const keys={
-  RFID:'rfid',WAIT:'wait',CHARGER:'charger',PICKUP:'pickup',DROPOFF:'dropoff',MACHINE:'machine',
+  WAIT:'wait',CHARGER:'charger',PICKUP:'pickup',DROPOFF:'dropoff',MACHINE:'machine',
   CALLBUTTON:'call',LANECHANGE:'lane',INTERSECTION:'intersection',NODE:'point'
 };
 const LABELS={ROUTE:'Tuyến AGV',CURVEROUTE:'Tuyến cong',ASROUTE:'Đổi CAD thành tuyến'};
@@ -75,7 +75,6 @@ export function installGraph(editor,commands) {
     if(!unlocked(group)) return note('Mở khóa và hiện layer '+group+' để thêm điểm.');
     if(layout().nodes.length>=5000) return note('Graph giới hạn 5.000 điểm.');
     const node={id,type,layer:group,...invertY(p)};
-    if(type==='rfid') node.label='RFID '+id;
     if(type==='call') Object.assign(node,{buttonCode:id,priority:0});
     commands.commit({...layout(),nodes:[...layout().nodes,node]},false);
     focus={id,type:'node'};commands.properties();finish('Đã đặt '+navTypes[type]+' '+id+'.');
@@ -129,21 +128,20 @@ export function installGraph(editor,commands) {
     if(focus.type==='node') {
       const enabled=unlocked(navLayer(target));
       const coords=invertY(target);
+      const rfid=target.rfid!==undefined||target.type==='rfid';
       let form='<p class="mono muted">'+e(target.id)+'</p><div class="row">'+num('X','x',round(coords.x),'required')+
         num('Y','y',round(coords.y),'required')+'</div>'+
         formField('Tên điểm','label',target.label,'text','maxlength="100"')+
-        '<label>Loại điểm<select name="type">'+Object.entries(navTypes).map(([key,label])=>option(key,label)).join('')+'</select></label>'+
-        '<div class="row">'+formField('RFID UINT32','rfid',target.rfid,'text','maxlength="10"')+'</div>';
-      if(target.type==='call') form+=formField('Mã nút nhấn','buttonCode',target.buttonCode,'text','maxlength="64"')+
+        (rfid?'<div class="row">'+formField('RFID UINT32','rfid',target.rfid,'text','maxlength="10"')+'</div>':'');
+      if(!rfid&&target.type==='call') form+=formField('Mã nút nhấn','buttonCode',target.buttonCode,'text','maxlength="64"')+
         '<label>Điểm gọi<select name="callPoint"><option value="">Chọn điểm AGV</option>'+layout().nodes.filter(node=>node.id!==target.id)
           .map(node=>option(node.id,node.label||node.id)).join('')+'</select></label>'+
         formField('Địa chỉ PLC · khai báo','plcAddress',target.plcAddress,'text','maxlength="64"')+
         num('Độ ưu tiên','priority',target.priority??0,'min="0" max="100"');
       form+='<label>Ghi chú<textarea name="notes" maxlength="500">'+e(target.notes??'')+'</textarea></label>';
-      side.innerHTML='<form id="cad-nav-properties"><h3>'+e(navTypes[target.type??'point'])+'</h3><fieldset'+(enabled?'':' disabled')+'>'+
+      side.innerHTML='<form id="cad-nav-properties"><h3>'+e(rfid?'RFID':navTypes[target.type??'point'])+'</h3><fieldset'+(enabled?'':' disabled')+'>'+
         form+'<div class="row"><button type="submit">Áp dụng</button>'+button('DELETE','Xóa điểm')+'</div></fieldset></form>';
       const fields=q('#cad-nav-properties').elements;
-      fields.type.value=target.type??'point';
       if(fields.callPoint) fields.callPoint.value=target.callPoint??'';
     } else {
       const a=layout().nodes.find(node=>node.id===target.from),b=layout().nodes.find(node=>node.id===target.to);
@@ -181,22 +179,19 @@ export function installGraph(editor,commands) {
     if(focus.type==='node') {
       if(!unlocked(navLayer(target))) return;
       const p=point(Number(fields.x),Number(fields.y));
-      const type=fields.type,rfid=fields.rfid?.trim()?parseUID(fields.rfid):undefined;
-      if(!finitePoint(p)||!Object.hasOwn(navTypes,type)||rfid!==undefined&&!Number.isFinite(rfid)) return note('Kiểm tra tọa độ và RFID.');
+      const rfid=fields.rfid===undefined?target.rfid:fields.rfid.trim()?parseUID(fields.rfid):undefined;
+      if(!finitePoint(p)||rfid!==undefined&&!Number.isFinite(rfid)) return note('Kiểm tra tọa độ và RFID.');
       if(rfid!==undefined&&layout().nodes.some(node=>node.id!==target.id&&node.rfid===rfid)) return note('Mã RFID đã có tại nhà máy.');
-      const destination=type===target.type?navLayer(target):layerFor[type];
-      if(!unlocked(destination)) return note('Layer đích cần hiện và mở khóa.');
       const priority=Number(fields.priority??0);
       const buttonCode=(fields.buttonCode??target.buttonCode??target.id).trim();
-      if(type==='call'&&(!idPattern.test(buttonCode)||!Number.isInteger(priority)||priority<0||priority>100||
+      if(fields.buttonCode!==undefined&&(!idPattern.test(buttonCode)||!Number.isInteger(priority)||priority<0||priority>100||
         layout().nodes.some(node=>node.id!==target.id&&node.type==='call'&&node.buttonCode===buttonCode))) {
         return note('Mã nút gọi phải hợp lệ và duy nhất. Ưu tiên là số nguyên 0–100.');
       }
       const next=relocated(target.id,p);
       next.nodes=next.nodes.map(node=>node.id===target.id?{
-        ...node,type,layer:destination,rfid,label:fields.label,notes:fields.notes,
-        ...(type==='call'?{buttonCode,priority,callPoint:fields.callPoint||undefined,plcAddress:fields.plcAddress??''}:
-          {buttonCode:undefined,priority:undefined,callPoint:undefined,plcAddress:undefined})
+        ...node,rfid,label:fields.label,notes:fields.notes,
+        ...(fields.buttonCode!==undefined?{buttonCode,priority,callPoint:fields.callPoint||undefined,plcAddress:fields.plcAddress??''}:{})
       }:node);
       commands.commit(next,false);
     } else {

@@ -2,7 +2,7 @@ import {networkInterfaces} from 'node:os';
 import {isIPv4} from 'node:net';
 import {SlmpClient} from '../slmp.js';
 import {createConnection} from 'node:net';
-import {endpointPolicy,routing,decodeTag,tagInput,isReal} from './config.js';
+import {endpointPolicy,routing,decodeTag,isReal,tagInput} from './config.js';
 import {HttpError} from '../validate.js';
 import {advance,buildBatches,prepareTags} from './polling.js';
 import {keyFor,plcVehicle} from './projection.js';
@@ -11,12 +11,14 @@ import {createJournal} from './journal.js';
 import {loadPrograms,projectRoute} from '../programming/monitor.js';
 import {RFID_START,ACTION_START} from '../../web/programming/encoder.js';
 import {privateEndpoint,memoryRequest,writeRanges} from './memory.js';
+import {conflictsWithAutomaticRoute,endpointInUse,transferRequestedRoute} from './route-transfer.js';
 import {validUID} from '../../web/programming/model.js';
 
 const limit=(value,low,high,fallback)=>Number.isInteger(Number(value))&&String(value).length?
   Math.max(low,Math.min(high,Number(value))):fallback;
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const nowMs=()=>Date.now();
+const internalSelectorId='$route-transfer-D20';
 function statusFor(agent,allows,readable) {
   const config=agent.config;
   if(!config) return 'unconfigured';
@@ -44,23 +46,29 @@ export function createPlcService(db,options={}) {
   });
   const agents=new Map(),probes=new Map(),jobs=new Set();
   const journal=db?createJournal(db,options):null;
+  const statuses=options.statuses;
+  const project=(agent,layout,at)=>plcVehicle(agent,layout,at,statuses?.resolve);
   let layouts=new Map(),programs=new Map(),refreshing,refreshAt=0,revision=0,timer,running=false,active=0,loaded=false,journalJob,journalAt=0;
 
   function info(agent) {
     const config=agent.config;
     const lastSample=agent.items.reduce((latest,item)=>item.sample?.timestamp>(latest?.timestamp??0)?
       {tag:item.tag.name,value:item.sample.value,timestamp:item.sample.timestamp}:latest,null);
+    const vehicle=project(agent,layouts.get(agent.row.factory));
     return {...agent.client?.diagnostics(),lastSample,id:agent.row.id,name:agent.row.name,host:config?.host,port:config?.port,
-      tcpConnected:agent.client?.connected??false,slmpConnected:plcVehicle(agent,layouts.get(agent.row.factory)).online,
+      tcpConnected:agent.client?.connected??false,slmpConnected:vehicle.online,
       mode:config?.mode,state:statusFor(agent,allows,readable),enabled:config?.enabled??false,lastGood:agent.lastOK??null,
-      quality:config?.mode==='simulation'?'simulation':plcVehicle(agent,layouts.get(agent.row.factory)).connectionQuality,
+      quality:config?.mode==='simulation'?'simulation':vehicle.connectionQuality,
       retryAt:agent.retryAt||null,tagCount:agent.items.length};
   }
   function snapshot(factory) {
     const layout=layouts.get(factory);
     return [...agents.values()].filter(agent=>agent.row.factory===factory).map(agent=>{
-      const vehicle=plcVehicle(agent,layout);
-      return {...vehicle,...projectRoute(vehicle,programs.get(factory)??[],layout?.revision)};
+      const vehicle=project(agent,layout);
+      const transfer=agent.transferView??agent.transfer??{phase:'waiting'};
+      const routeTransfer={...transfer,host:agent.config.host,selector:agent.selectorSeen??null,online:vehicle.online,
+        phase:!vehicle.online?'offline':agent.config.mode==='read-only'?'read-only':transfer.phase};
+      return {...vehicle,...projectRoute(vehicle,programs.get(factory)??[],layout?.revision),routeTransfer};
     });
   }
   function disconnect(agent) {
@@ -80,11 +88,13 @@ export function createPlcService(db,options={}) {
         const config=row.config;
         const allowed=Boolean(readable(config)&&config.enabled&&allows(config.host,config.port,row.factory,row.id));
         const sameConfig=previous&&same(previous.config,config);
-        const agent=sameConfig?previous:{row,config,items:[],retryAt:0,failures:0,lastStart:0,generation:0};
+        const agent=sameConfig?previous:{row,config,transfer:row.transfer,items:[],retryAt:0,failures:0,lastStart:0,generation:0};
         if(previous&&!sameConfig) disconnect(previous);
-        const needsD20=isReal(config)&&!row.tags.some(tag=>tag.enabled&&tag.signal==='routeSelector');
-        const tags=needsD20?[...row.tags,tagInput({name:'D20',signal:'routeSelector',address:'D20',type:'UINT16',
-          interval:config.pollInterval},'plc-route-selector-health')]:row.tags;
+        const selector=row.tags.find(tag=>tag.enabled&&tag.signal==='routeSelector'&&tag.address==='D20'&&tag.type==='UINT16');
+        const needsSelector=!selector;
+        const tags=needsSelector?[...row.tags,{...tagInput({name:'D20 · Cấp tuyến',address:'D20',type:'UINT16',
+          interval:config.pollInterval},'route-transfer-D20'),id:internalSelectorId}]:row.tags;
+        agent.selectorId=selector?.id??internalSelectorId;
         const next=prepareTags(tags,config,key,agent.items);
         if(agent.items.length!==next.length||next.some((item,index)=>item!==agent.items[index])) agent.generation++;
         agent.row=row;agent.items=next;agent.active=allowed;
@@ -124,13 +134,31 @@ export function createPlcService(db,options={}) {
         agent.lastOK=at;agent.verifiedConnection=agent.client.diagnostics().connections;
         agent.failures=0;agent.retryAt=0;
         for(const item of batch.items) {
-          let value=decodeTag(item.tag,item.device,values,item.device.address-batch.address);
+          const offset=item.device.address-batch.address;
+          let value=item.tag.signal==='status'?values[offset]??null:decodeTag(item.tag,item.device,values,offset);
           if(item.tag.signal==='soc'&&(typeof value!=='number'||value<0||value>100)) value=null;
           if(['rfid','targetRfid'].includes(item.tag.signal)&&!validUID(value)) value=null;
           item.sample={value,timestamp:at,quality:value===null?'BAD':'GOOD'};
           item.failed=false;
           if(item.tag.signal==='heartbeat'&&value!==null&&agent.heartbeat?.value!==value) agent.heartbeat={value,at};
           advance(item,at);
+        }
+        const selector=batch.items.find(item=>item.tag.id===agent.selectorId);
+        if(db&&selector) {
+          const d20=values[selector.device.address-batch.address];
+          agent.selectorSeen=d20;
+          if(Number.isInteger(d20)) await transferRequestedRoute(db,agent,d20,()=>running&&agent.active&&
+            current===agent.generation&&allows(agent.config.host,agent.config.port)).catch(error=>{
+            if(error.code!=='REQUEST_CHANGED') agent.transferView={...agent.transferView,d20,phase:'failed',
+              error:error.code==='END_CODE'?'PLC từ chối đọc dữ liệu tuyến.':error.code?error.message:'Lỗi kiểm tra dữ liệu tuyến.',
+              endCode:error.endCode??null};
+          });
+        }
+        const status=batch.items.find(item=>item.tag.signal==='status')?.sample;
+        if(statuses&&status?.quality==='GOOD') {
+          await statuses.observe(agent.row.factory,agent.row.id,status.value,at).catch(error=>{
+            console.error('AGV status history:',error.code??'INTERNAL');
+          });
         }
       } catch(error) {
         if(!agent.active||current!==agent.generation) return;
@@ -156,7 +184,7 @@ export function createPlcService(db,options={}) {
     if(now>=refreshAt) void refresh();
     if(journal&&loaded&&!refreshing&&!journalJob&&now>=journalAt) {
       journalAt=now+500;
-      const entries=[...agents.values()].map(agent=>({agent,vehicle:plcVehicle(agent,layouts.get(agent.row.factory),now)}));
+      const entries=[...agents.values()].map(agent=>({agent,vehicle:project(agent,layouts.get(agent.row.factory),now)}));
       journalJob=journal.capture(entries,now).catch(error=>{
         console.error('PLC journal failed:',error.code??'INTERNAL');
       }).finally(()=>{journalJob=undefined;});
@@ -233,6 +261,13 @@ export function createPlcService(db,options={}) {
       throw new HttpError(409,'Cần bật kết nối PLC với chế độ phù hợp cho AGV.');
     }
     if(!allows(config.host,config.port)) throw new HttpError(403,'Endpoint PLC nằm ngoài mạng nội bộ.');
+    if(write) {
+      const {rows:[reserved]}=await db.query("SELECT config->'autoRoute' AS signals FROM plc_connections WHERE "+endpointInUse+
+        ' LIMIT 1',[config.host,config.port]);
+      if(reserved?.signals&&conflictsWithAutomaticRoute(batches,reserved.signals)) {
+        throw new HttpError(409,'D20, vùng tuyến và handshake đang được backend quản lý theo cấu hình PLC.');
+      }
+    }
     const ranges=write?writeRanges(config.writeRegions??''):[];
     if(write&&!batches.every(({request:r})=>Array.from({length:r.count},(_,index)=>r.address+index)
       .every(address=>ranges.some(range=>range.family===r.family&&range.start<=address&&range.end>=address)))) {
@@ -314,6 +349,14 @@ export function createPlcService(db,options={}) {
         else {agent.generation++;agent.active=false;}
       }
   }
+  function routesChanged(factory,number) {
+    for(const agent of agents.values()) {
+      if(agent.row.factory===factory&&(number===undefined||agent.selectorSeen===number)) {
+        agent.catalogGeneration=(agent.catalogGeneration??0)+1;
+      }
+    }
+  }
+
   function track(operation) {
     return (...args)=>{
       const job=operation(...args);
@@ -324,7 +367,7 @@ export function createPlcService(db,options={}) {
     };
   }
   return {
-    allows,test:track(test),preview:track(preview),readable,snapshot,changed,memory:track(memory),
+    allows,test:track(test),preview:track(preview),readable,snapshot,changed,routesChanged,memory:track(memory),
     inspect:factory=>[...agents.values()].filter(agent=>agent.row.factory===factory).map(info),
     start() {
       if(running) return;

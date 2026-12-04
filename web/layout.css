@@ -1,5 +1,5 @@
 .map-frame { position:relative; background:#0a1521; overflow:hidden; }
-.map-canvas { width:100%; height:clamp(350px,60vh,700px); display:block; touch-action:none; user-select:none; }
+.map-canvas { width:100%; height:clamp(350px,75dvh,900px); display:block; touch-action:none; user-select:none; }
 .map-frame.compact .map-canvas { height:clamp(225px,32vh,350px); }
 .map-canvas[data-tool=pan] { cursor:grab; }.map-canvas[data-tool=select] { cursor:default; }.map-canvas.dragging { cursor:grabbing; }.map-canvas:not([data-tool=pan]):not([data-tool=select]) { cursor:crosshair; }
 .map-canvas .edge { fill:none; stroke:#5f83a4; stroke-width:3px; vector-effect:non-scaling-stroke; opacity:.87; }
@@ -20,14 +20,14 @@
 .map-canvas .vehicle-heading { fill:none; stroke:#78eede; stroke-width:2; }
 .map-canvas [data-open-vehicle] { cursor:pointer; }
 .map-canvas .vehicle-shadow { filter:drop-shadow(0 2px 4px #050a10); }
-.map-buttons { position:absolute; right:10px; top:10px; display:grid; gap:5px; }
-.map-buttons button { background:#162437ed; width:32px; min-height:32px; padding:4px; }
-.map-tools { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 13px; border-bottom:1px solid var(--stroke); }
+.map-buttons { position:absolute; right:7px; top:7px; display:grid; gap:4px; }
+.map-buttons button { background:#162437ed; width:var(--control-height); min-height:var(--control-height); padding:3px; }
+.map-tools { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:6px var(--panel-padding); border-bottom:1px solid var(--stroke); }
 .map-tools .map-check { display:inline-flex; align-items:center; gap:3px; color:var(--muted); }
 .map-tools .tool-separator { width:1px; height:25px; background:var(--stroke); margin-inline:2px; }
 .map-tools select { min-width:157px; }
-.editor-foot { min-height:41px; display:flex; align-items:center; justify-content:space-between; gap:10px; padding:7px 13px; border-top:1px solid var(--stroke); color:var(--muted); font-size:12px; }
-.editor-inspector { padding:10px 13px; border-top:1px solid var(--stroke); }
+.editor-foot { min-height:33px; display:flex; align-items:center; justify-content:space-between; gap:var(--ui-gap); padding:5px var(--panel-padding); border-top:1px solid var(--stroke); color:var(--muted); font-size:12px; }
+.editor-inspector { padding:6px var(--panel-padding); border-top:1px solid var(--stroke); }
 .editor-inspector input[type=number] { width:110px; }
 .dx-background { fill:none; stroke:#87afc5; stroke-width:1px; vector-effect:non-scaling-stroke; }
 .map-background { opacity:.61; pointer-events:none; }

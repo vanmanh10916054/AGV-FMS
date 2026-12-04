@@ -1,6 +1,6 @@
-import {escape as e,option,panel,table,badge,shortDate,link,vehicleStatus,battery,empty} from './ui.js';
-import {connectionDefaults,dataTypes,signals} from './plc-model.js';
-import {actions,groups,formatUID} from './programming/model.js';
+import {escape as e,option,panel,table,badge,shortDate,link,vehicleBadge,battery,empty} from './ui.js';
+import {connectionDefaults,dataTypes,defaultPlcTags,signals} from './plc-model.js';
+import {actions,groups} from './programming/model.js';
 
 const body=content=>'<div class="panel-body">'+content+'</div>';
 const note=text=>'<p class="notice">'+e(text)+'</p>';
@@ -28,11 +28,11 @@ const populate=(form,data)=>{
     else input.value=value??'';
   }
 };
+const automaticRouteFields={request:'Request · PLC yêu cầu',busy:'Busy · đang truyền',done:'Done · dữ liệu đã xác minh',error:'Error · lỗi truyền'};
 const connectionNumbers={
   port:'Cổng TCP',network:'Network Number',pc:'PC Number',moduleIo:'Module I/O',station:'Station Number',
   monitoringTimer:'Monitoring Timer (× 250 ms)',pollInterval:'Chu kỳ tối thiểu (ms)',connectTimeout:'Timeout kết nối (ms)',
-  readTimeout:'Timeout đọc (ms)',heartbeatTimeout:'Timeout heartbeat (ms)',statusIdle:'Mã chờ',statusRunning:'Mã chạy',
-  statusCharging:'Mã sạc',statusFault:'Mã lỗi'
+  readTimeout:'Timeout đọc (ms)',heartbeatTimeout:'Timeout heartbeat (ms)'
 };
 
 function mountVehicleAdmin(host,ctx) {
@@ -80,7 +80,10 @@ export function mountPlcSettings(route,host,ctx) {
         toggle('enabled','Bật kết nối')+
         (ctx.can('plc_write')?field('writeRegions','Vùng ghi đã xác nhận','text','maxlength="700" placeholder="D200-D220,R100,M50"')+
           field('handshakeAddress','Địa chỉ PLC báo sẵn sàng (tùy chọn)','text','maxlength="9"')+
-          field('handshakeValue','Giá trị sẵn sàng','number','min="0" max="65535" step="1"'):'')+
+          field('handshakeValue','Giá trị sẵn sàng','number','min="0" max="65535" step="1"')+
+          Object.entries(automaticRouteFields).map(([name,label])=>field('auto-'+name,label,'text','maxlength="9"')).join('')+
+          toggle('isolatedBench','Xác nhận PLC bàn thử độc lập, chưa nối cơ cấu chuyển động')+
+          '<p class="muted">Nếu bàn thử chưa có handshake, để trống cả bốn tín hiệu và xác nhận đủ vùng RFID và Action.</p>':'')+
         submit('Lưu kết nối')+'<button id="plc-test-tcp" type="button">Kiểm tra TCP</button>'+
         '<button id="plc-test" type="button">Kiểm tra SLMP</button>'+
         Object.entries({connect:'Kết nối',disconnect:'Ngắt kết nối',reconnect:'Kết nối lại'}).map(([id,label])=>
@@ -102,7 +105,8 @@ export function mountPlcSettings(route,host,ctx) {
     }
     function loadEditor() {
       const saved=vehicles.find(item=>item.id===selection.value)?.config;
-      populate(editor,{...connectionDefaults,...saved});
+      populate(editor,{...connectionDefaults,...saved,isolatedBench:saved?.autoRoute?.isolatedBench===true,
+        ...Object.fromEntries(Object.keys(automaticRouteFields).map(name=>['auto-'+name,saved?.autoRoute?.[name]??'']))});
       q('#plc-test').disabled=!saved;
       q('#plc-test-tcp').disabled=!saved;
       q('#plc-delete').disabled=!saved;
@@ -134,8 +138,12 @@ export function mountPlcSettings(route,host,ctx) {
     ctx.form('plc-connection-form',async(data,element,bits)=>{
       const {vehicle,host,mode}=data;
       const config={host,mode,enabled:bits.has('enabled')};
-      if(ctx.can('plc_write')) Object.assign(config,{writeRegions:data.writeRegions,handshakeAddress:data.handshakeAddress,
-        handshakeValue:Number(data.handshakeValue)});
+      if(ctx.can('plc_write')) {
+        const signals=Object.fromEntries(Object.keys(automaticRouteFields).map(name=>[name,data['auto-'+name]]));
+        if(bits.has('isolatedBench')) signals.isolatedBench=true;
+        Object.assign(config,{writeRegions:data.writeRegions,handshakeAddress:data.handshakeAddress,
+          handshakeValue:Number(data.handshakeValue),autoRoute:Object.values(signals).some(Boolean)?signals:null});
+      }
       for(const key of Object.keys(connectionNumbers)) config[key]=Number(data[key]);
       await ctx.api(connectionPath(vehicle),'PUT',config);
       await assign();draw();
@@ -219,7 +227,13 @@ export function mountPlcSettings(route,host,ctx) {
     editor.elements.signal.onchange=()=>{
       const selected=editor.elements.signal.value;
       editor.elements.interval.placeholder=signals[selected][1];
-      if(['rfid','targetRfid'].includes(selected)) editor.elements.type.value='UINT32';
+      const defaults=defaultPlcTags[selected];
+      if(defaults) {
+        for(const key of ['address','name','unit','wordOrder']) {
+          if(defaults[key]!==undefined&&!editor.elements[key].value) editor.elements[key].value=defaults[key];
+        }
+        editor.elements.type.value=defaults.type;
+      } else if(selected==='targetRfid') editor.elements.type.value='UINT32';
     };
     q('#tag-new').onclick=reset;
     q('#plc-tags').onclick=event=>{
@@ -308,17 +322,17 @@ export function mountAgvDetail(host,ctx) {
       return;
     }
     const values=[
-      ['Trạng thái',badge(...vehicleStatus(vehicle).slice(0,2))],
+      ['Trạng thái',vehicleBadge(vehicle)],
       ['Nguồn',vehicle.source==='plc'?'PLC chỉ đọc':'Mô phỏng'],
       ['Vị trí',e(positionLabel(vehicle))],
       ['Kết nối',e({online:'Online',offline:'Offline',stale:'Stale',simulation:'Simulation'}[vehicle.connectionQuality]??'—')],
       ['RFID cuối xác nhận',emptyDash(vehicle.lastRfid?.uid??vehicle.lastPosition?.rfid)],
-      ['UID RFID hiện tại',vehicle.currentRfid===undefined?'—':e(vehicle.currentRfid+' · '+formatUID(vehicle.currentRfid,true))],
+      ['UID RFID hiện tại',vehicle.currentRfid===undefined?'—':e(vehicle.currentRfid)],
       ['Thời điểm xác nhận',e(shortDate(vehicle.lastRfid?.confirmedAt??vehicle.lastPosition?.confirmedAt))],
       ['Đích',e(vehicle.targetNode??(vehicle.targetRfid!==undefined?'RFID '+vehicle.targetRfid:'—'))],
       ['Hướng',Number.isFinite(vehicle.heading)?number(vehicle.heading)+'°':'—'],
       ['Tuyến đã xác nhận',vehicle.confirmedRoute?e(vehicle.confirmedRoute.code+' · '+vehicle.confirmedRoute.from+' → '+vehicle.confirmedRoute.to):'—'],
-      ['Route chọn qua D20',emptyDash(vehicle.selectedRoute)],
+      ['Route_ID',emptyDash(vehicle.selectedRoute)],
       ['Nhóm / Tuyến đang chạy',vehicle.activeRoute?e((groups[vehicle.activeRoute.group]?.label??vehicle.activeRoute.group)+' · '+vehicle.activeRoute.name):'—'],
       ['Bước hiện tại',vehicle.activeRoute?.step?e(vehicle.activeRoute.step+'/'+vehicle.activeRoute.count+
         (vehicle.activeRoute.basis==='plc'?' · PLC xác nhận':' · Ước tính theo RFID')):'—'],

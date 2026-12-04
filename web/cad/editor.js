@@ -13,20 +13,26 @@ export function mountCad(host,ctx) {
   let dirty=false,dead=false,full=false,pointer,cursor,screenCursor;
   const settings={grid:true,snap:false,ortho:false,osnap:true,graph:true};
   const callbacks={};
-  host.innerHTML='<section class="cad-workbench" aria-label="Trình thiết kế CAD">'+
+  host.innerHTML='<section class="cad-workbench'+(editable?'':' cad-hide-left')+'" aria-label="Trình thiết kế CAD">'+
     '<header class="cad-top"><div class="cad-title"><span class="cad-emblem">'+icon('edit')+'</span><div><h1>Thiết kế Layout</h1><span>'+e(ctx.factory)+' / Bản vẽ nhà máy</span></div></div>'+
-    '<div class="cad-menu">'+button('FIT','Vừa khung')+button('CANVAS','Nền sáng/tối')+button('FULL','Toàn màn hình')+button('LEFT','Thanh công cụ')+button('RIGHT','Bảng thuộc tính')+'</div></header>'+
+    '<div class="cad-menu"><div class="map-controls" role="group" aria-label="Khung bản đồ">'+
+      button('FIT','Vừa khung')+
+      '<button type="button" class="map-zoom-button" data-cmd="PLUS" aria-label="Phóng to">+</button>'+
+      '<button type="button" class="map-zoom-button" data-cmd="MINUS" aria-label="Thu nhỏ">−</button>'+
+      '<button type="button" data-mode="grid">Lưới</button>'+button('FULL','Toàn màn hình')+'</div>'+
+      '<div class="map-controls" role="group" aria-label="Công cụ hiển thị CAD">'+
+      button('CANVAS','Nền sáng/tối')+(editable?button('LEFT','Thanh công cụ'):'')+button('RIGHT','Bảng thuộc tính')+'</div></div></header>'+
     '<div class="cad-ribbon" aria-label="Ribbon"><div class="cad-toolgroup" data-ribbon="draw"></div><div class="cad-toolgroup" data-ribbon="edit"></div><div class="cad-toolgroup" data-ribbon="files"></div></div>'+
-    '<div class="cad-workspace"><aside class="cad-tools" aria-label="Công cụ CAD">'+button('FIT','⌖','Vừa khung')+'</aside>'+
+    '<div class="cad-workspace"><aside class="cad-tools" aria-label="Công cụ CAD"></aside>'+
     '<div class="cad-stage"><canvas class="cad-scene" aria-hidden="true"></canvas><canvas class="cad-input" aria-label="Canvas bản vẽ CAD" tabindex="0"></canvas>'+
-    '<span class="cad-paper"><i class="dot"></i> MODEL</span><div class="cad-zoom">'+button('PLUS','+','Phóng to')+button('MINUS','−','Thu nhỏ')+button('FIT','⌖','Vừa khung')+'</div></div>'+
+    '<span class="cad-paper"><i class="dot"></i> MODEL</span></div>'+
     '<aside class="cad-inspector"><section><h2>Layer Manager</h2><div class="cad-layer-toolbar"><label>Layer hiện hành<select id="cad-active-layer"></select></label>'+
     (editable?button('ADDLAYER','+','Thêm layer'):'')+'</div><div id="cad-layers"></div></section>'+
     '<section><h2>Thuộc tính</h2><div id="cad-properties" class="cad-properties"></div></section><div id="cad-extra"></div></aside></div>'+
     '<div class="cad-footer"><div class="cad-command"><output id="cad-command-output" aria-live="polite">Sẵn sàng</output>'+
     '<form id="cad-command-form"><label for="cad-command-input">Lệnh</label><input id="cad-command-input" autocomplete="off" placeholder="Nhập tên lệnh hoặc tọa độ"></form></div>'+
     '<div class="cad-status"><span id="cad-coordinates" class="mono">X 0 · Y 0</span><span id="cad-scale" class="mono"></span>'+
-    Object.entries(modes).map(([key,label])=>'<button type="button" data-mode="'+key+'">'+label+'</button>').join('')+
+    Object.entries(modes).filter(([key])=>key!=='grid').map(([key,label])=>'<button type="button" data-mode="'+key+'">'+label+'</button>').join('')+
     '<button type="button" data-cmd="UNIT" title="Đổi đơn vị hiển thị" id="cad-unit"></button>'+
     '<label>Bước lưới (m) <input id="cad-grid-step" type="number" min="0.0001" max="100000" step="any" list="cad-grid-steps" placeholder="Tự động"></label>'+
     '<datalist id="cad-grid-steps"><option value="0.1"><option value="0.25"><option value="0.5"><option value="1"><option value="5"></datalist>'+
@@ -104,7 +110,9 @@ export function mountCad(host,ctx) {
     else if(name==='MINUS') canvas.zoom(null,.8);
     else if(name==='FULL') {
       full=!full;workbench.classList.toggle('cad-full',full);
-      q('[data-cmd=FULL]').textContent=full?'Thoát toàn màn hình':'Toàn màn hình';
+      const toggle=q('[data-cmd=FULL]');
+      toggle.textContent=full?'Thoát toàn màn hình':'Toàn màn hình';
+      toggle.setAttribute('aria-pressed',String(full));
     } else if(name==='LEFT'||name==='RIGHT') workbench.classList.toggle('cad-hide-'+name.toLowerCase());
     else if(name==='ADDLAYER') addLayer();
     else if(name==='UNIT') callbacks.units?.();
@@ -210,6 +218,7 @@ export function mountCad(host,ctx) {
     setRevision(next,clean=false) {revision=next;if(clean) dirty=false;status();},
     update(state) {
       ctx.state=state;
+      callbacks.state?.(state);
       if(state.layout && state.revision!==revision && !callbacks.remote?.(state) && !dirty) {
         revision=state.revision;setDrawing(makeDrawing(state.layout),false);
       }

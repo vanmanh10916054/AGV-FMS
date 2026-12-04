@@ -41,6 +41,12 @@ npm run dev
 
 `npm run dev` theo dõi mã Backend và mô-đun dùng chung. Launcher yêu cầu phiên cũ dừng rồi chờ tiến trình cũ thoát trước khi khởi động phiên mới. Frontend tự tải lại qua SSE khi tệp thay đổi. WebSocket tự kết nối lại. `npm run start` chạy bình thường. VS Code có cấu hình **AGV FMS · Debug** cho breakpoint và các task dev, test, kiểm tra PostgreSQL và migration.
 
+### Truy cập từ mạng LAN
+
+Trong `.env` tại thư mục gốc, đặt `HOST=0.0.0.0` và `PORT=3000`, sau đó khởi động lại bằng `npm start` hoặc `npm run dev`. Dùng `http://localhost:3000` trên máy chủ hoặc `http://<IP-LAN-của-máy-chủ>:3000` trên máy trong mạng nội bộ. API và WebSocket dùng cùng địa chỉ Website và giữ nguyên quyền tài khoản.
+
+Nếu tường lửa chặn truy cập, cho phép TCP cổng 3000 từ mạng nội bộ trên profile của card mạng. PostgreSQL và PLC tiếp tục kết nối từ backend theo cấu hình riêng.
+
 ### Nguồn cấu hình
 
 - Biến môi trường của tiến trình được ưu tiên hơn `.env` gốc. Khi chưa có `.env`, bộ nạp hỗ trợ cấu hình cũ theo thứ tự `.env.local` rồi `server/.env`. Với máy đang dùng cấu hình cũ, chạy `npm run env:check -- --migrate` để tạo `.env` một lần từ các giá trị đang dùng. Lệnh từ chối ghi khi `.env` đã tồn tại. Khởi động lại `npm run dev` sau khi sửa cấu hình.
@@ -89,16 +95,31 @@ Migration giữ dữ liệu V0.4 và bổ sung các bảng RFID, nhóm tuyến, 
 
 1. Chọn layer đường AGV rồi nhập `L` và điểm đầu. Dùng `@20,0`, `@10<90` hoặc chọn hướng bằng phím mũi tên rồi nhập `0.25m`. Enter xác nhận một đoạn và tiếp tục từ điểm cuối. F8 bật/tắt ORTHO, ESC kết thúc. Tọa độ lệnh theo mét, X sang phải và Y hướng lên. Có thể nhập chiều dài với hậu tố `mm`. Layout cũ giữ nguyên đơn vị lưu trữ cho tới khi công bố bản đổi đơn vị.
 2. Dùng `A` với ba điểm hoặc chọn điểm đầu và nhập bán kính/góc như `1.5m;90`. Dùng `F` để bo góc, `DIM` để ghi kích thước hoặc **Đo khoảng cách** để đo hai điểm. Sửa chiều dài đường thẳng ở bảng thuộc tính. F3, F7, F8, F9 điều khiển Object Snap, Grid, ORTHO và Grid Snap.
-3. Nhập `R` hoặc chọn **Thêm RFID**. Chọn điểm, nhập UID Decimal/HEX rồi Enter. Khi có đoạn thẳng gần điểm chọn, có thể nhập khoảng cách theo mét từ đầu đoạn. Tên `R1`, `R2` tăng theo số thẻ. Danh mục cho phép sửa, kéo, sao chép với UID mới và trao đổi Excel XML (SpreadsheetML), CSV hoặc JSON. Undo/Redo tại trang RFID áp dụng cho thao tác chưa lưu.
-4. Trong **Lập trình tuyến đường**, chọn nhóm, tuyến và chức năng rồi bật **Thêm bước khi bấm RFID**. Khi đảo thứ tự, rà lại Action. Mỗi tuyến tối đa 24 bước. Chọn một đường khi có nhiều nhánh. Bản mô phỏng chỉ chạy qua các đoạn đã xác nhận. Công bố lưu phiên bản trên Website.
+3. Nhập `R` hoặc chọn **Thêm RFID** rồi đặt điểm dọc line. Tên mặc định tăng theo số thẻ (`R1`, `R2`, …). Trong **Quản lý RFID**, bấm hoặc chạm thẻ để xem UID DEC/HEX, nhập tọa độ theo mét, kéo thả hoặc xem các tuyến đang dùng thẻ. **Lưu RFID** ghi trực tiếp vào PostgreSQL và đóng bảng chỉnh sửa. Khi UID đổi, các bước trong bản chỉnh sửa tuyến cập nhật theo ID thẻ và được kiểm tra lại. Dữ liệu của phiên bản tuyến đang dùng chỉ thay đổi sau khi lưu tuyến hợp lệ. Xóa thẻ giữ các bước và lịch sử tuyến để kiểm tra lại. RFID dùng cùng ký hiệu trên các bản đồ. Action Code được đặt theo từng bước tuyến.
+4. Trong **Lập trình tuyến đường**, bấm thẻ để xem mọi lần xuất hiện và sửa Action, sao chép, xóa, thêm cuối hoặc chèn trước/sau bước chọn. Bảng nổi và bảng dưới cùng sửa một bản tuyến tối đa 24 bước. **Lưu tuyến** kiểm tra UID, Action và mapping, lưu lịch sử và đưa phiên bản dữ liệu hợp lệ vào sử dụng. Khi dữ liệu PLC có lỗi, phiên bản hợp lệ trước đó vẫn được giữ. Cảnh báo hình học hướng dẫn xác nhận nhánh và đường đi trước khi vận hành AGV.
 5. **Bản vẽ PDF/DXF đã lưu** cho phép xem và tải tệp V0.4.2 theo quyền nhà máy. Dữ liệu cũ vẫn ở PostgreSQL. V0.4.4 hỗ trợ nhập ảnh nền SVG/PNG/JPG/WebP và xuất DXF.
 
 ### Kết nối và giám sát theo AGV
 
 1. Mở **Kết nối PLC**, chọn AGV và chọn **Simulation**, **Real Read Only** hoặc **Real Read/Write**. Các AGV có thể dùng chế độ khác nhau trong cùng nhà máy.
 2. Với PLC thật, nhập IPv4 riêng nội bộ, cổng TCP, thông số định tuyến SLMP và timeout. Mạng máy chủ cần có routing tới PLC. Lưu kết nối, thử TCP và SLMP, rồi chọn **Kết nối**. Mặc định polling bắt đầu ở 1.000 ms. Chỉ giảm chu kỳ sau khi theo dõi tải. Khi mất phản hồi, xe giữ nguồn PLC và hiển thị Offline hoặc Stale.
-3. Trong **Quản lý tag PLC**, khai báo địa chỉ sau khi đối chiếu với chương trình PLC. Có thể đặt kiểu, Word Order, chu kỳ, quyền, Scale và Offset. Các tín hiệu tình trạng, Manual/Auto, RFID, tuyến, pin và động cơ dùng tag đã cấu hình. Bản đồ dùng UID đã được xác nhận.
+3. Mỗi AGV mới có sẵn **Battery** `D34 UINT16`, **AGV_Status** `D38 UINT16`, **Current_RFID** `D100 UINT32` và **Route_ID** `D20 UINT16`. Sửa địa chỉ từng AGV trong **Quản lý tag PLC**. Current_RFID mặc định dùng Low Word First và đọc `D100` cùng `D101` từ một tag. UID hiển thị dạng thập phân và đối chiếu trực tiếp với danh sách RFID trên bản đồ. Các tag hiện có được giữ và bổ sung tín hiệu còn thiếu một lần khi nâng cấp.
 4. Dùng **Chẩn đoán truyền thông** để xem TCP, phản hồi SLMP, độ trễ, End Code, số đọc/ghi và kết nối lại. Chạy Website trên loopback hoặc địa chỉ riêng của máy chủ và giới hạn truy cập bằng mạng nội bộ.
+
+### Cài đặt trạng thái AGV
+
+Bảng mặc định D38 UINT16 gồm mã 0–9. Quản trị viên có thể chỉnh mã, tên, màu, biểu tượng, nhóm Dashboard và bật hoặc tắt mỗi dòng. Phạm vi ưu tiên lần lượt là AGV, nhà máy và toàn hệ thống. Quản trị hệ thống có thể áp dụng bảng chung cho tất cả AGV và bỏ các cấu hình riêng. Các thay đổi có hiệu lực ngay trên Dashboard, bản đồ và trang giám sát.
+
+Mã PLC ngoài bảng hoặc đang tắt hiển thị **Trạng thái chưa định nghĩa** kèm giá trị thực tế. Mất kết nối được hiển thị riêng. Trang này lưu lịch sử thay đổi mã và nhật ký chỉnh sửa bảng, đồng thời chỉ diễn giải giá trị PLC đọc được.
+
+### Tự động cấp tuyến theo D20
+
+1. **Điền cấu hình đề xuất** điền các trường Mapping còn trống với Low Word First, Action UINT32 và giá trị 0 cho bước trống. Đối chiếu cấu hình với PLC thử, điều chỉnh và xác nhận quy ước kết thúc trước khi bấm **Lưu Mapping**. Mapping đã lưu dùng lại cho các lần **Lưu tuyến** cho các Route 01–60 cần dùng. Với tuyến dưới 24 bước, cấu hình giá trị lấp đầy cho cả RFID và Action để ghi đè dữ liệu cũ ở cuối mảng. Sau khi đổi Layout hoặc Mapping, kiểm tra và lưu lại tuyến.
+2. Trong **Kết nối PLC**, chọn **Real Read/Write** và khai báo vùng ghi đã được xác nhận cho AGV. Điền bốn địa chỉ bit M khác nhau đã xác nhận. Backend nhận D20 qua polling ngay khi AGV kết nối Real Read/Write. PLC sở hữu Request. Backend chỉ ghi Busy, Done và Error. Các tín hiệu dùng mức 1 để báo hiệu. Vùng ghi cần chứa các bit đầu ra handshake và các word thực tế sẽ được tải.
+3. PLC đưa Busy, Done và Error về 0 rồi giữ D20 và Request ổn định trong một yêu cầu. PLC ngừng sử dụng vùng dữ liệu cũ trước khi gửi yêu cầu mới, đợi chu kỳ Busy và chỉ sử dụng tuyến khi nhận Done mới sau khi Busy về 0. Khi Error hoặc mất truyền thông, bỏ qua vùng dữ liệu và kiểm tra trước khi gửi yêu cầu mới.
+4. Backend chạy ngay cả khi đóng trình duyệt. D20 = 1–60 chọn phiên bản hợp lệ đã lưu của nhà máy tương ứng. Khi backend khởi động, kết nối lại hoặc tuyến hợp lệ được lưu trong lúc D20 giữ nguyên, hệ thống đối chiếu word PLC với phiên bản đang dùng, kể cả khi D20 đang khác 0. Dữ liệu đã khớp được giữ nguyên. Yêu cầu mới vẫn có thể được xác nhận bằng handshake hợp lệ. Khi phiên bản thay đổi mà D20 giữ nguyên, PLC cần bật Request và hạ Busy, Done, Error để xác nhận vùng nhận đã sẵn sàng. D20 = 0 hoặc đổi sang số khác cho phép chu kỳ mới. Một lần ghi lỗi chỉ được thử lại khi PLC gửi yêu cầu mới, hoặc khi có phiên bản hợp lệ mới cho D20 hiện tại và PLC xác nhận vùng nhận đã sẵn sàng. Backend chỉ đọc D20.
+5. Tùy chọn **PLC bàn thử độc lập** chỉ dành cho thiết bị đã xác nhận không nối cơ cấu chuyển động và không sử dụng dữ liệu tuyến để điều khiển thiết bị. Nếu bàn thử chưa có handshake, để trống cả bốn tín hiệu và cấp đủ hai vùng ghi D1002–D1049 và D1052–D1099. Kết nối cần quyền ghi, mapping đã xác nhận, D20 ổn định và đọc lại khớp. Khi đưa vào nhà máy, tắt tùy chọn bàn thử, xác nhận đường đi và cấu hình đầy đủ handshake.
+6. Mở **Cấp tuyến tự động** để xem IP nội bộ, trạng thái, lỗi dữ liệu hoặc mapping cụ thể, kết quả đọc lại và lịch sử. Backend báo thành công sau khi so sánh toàn bộ word dự kiến. Với kết nối có handshake, bước cuối gửi tín hiệu Done. Bảng truyền hiển thị chế độ, số word đã ghi, End Code và kết quả đọc lại. D20, vùng tuyến và tín hiệu handshake được dành cho backend khi kết nối đã cấu hình handshake tự cấp tuyến. PLC Preview vẫn dùng để đọc kiểm tra.
 
 ### PLC Monitor và đồng bộ tuyến
 

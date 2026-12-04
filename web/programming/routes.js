@@ -1,8 +1,9 @@
 import {escape as e,option,panel,table,badge,shortDate} from '../ui.js';
 import {actions,encodeCsv,formatUID,groups,MAX_STEPS,parseCsv,parseUID,routeName} from './model.js';
-import {generatePlcPreview,gxPreview,stepAddress} from './encoder.js';
+import {ACTION_START,RFID_START,generatePlcPreview,gxPreview,stepAddress} from './encoder.js';
 import {validateRoute} from './validation.js';
 import {mountProgrammingMap} from './map.js';
+import {createRfidPopover} from './rfid-popover.js';
 import {actionOptions,download} from './rfid.js';
 
 const btn=(id,label,primary=false)=>'<button id="'+id+'" type="button"'+(primary?' class="primary"':'')+'>'+label+'</button>';
@@ -12,28 +13,29 @@ const select=(name,label,opts)=>'<label>'+label+'<select name="'+name+'">'+opts+
 const input=(name,label,extra='')=>'<label>'+label+'<input name="'+name+'" '+extra+'></label>';
 const json=value=>JSON.stringify(value,null,2);
 const val=value=>e(value??'—');
-const statusNames={draft:'Nháp',published:'Công bố',archived:'Lưu trữ'};
+const statusNames={draft:'Chưa sử dụng',published:'Đang dùng',archived:'Lưu trữ'};
 const routePath=id=>'/programming/route/'+encodeURIComponent(id);
 export function mountRoutePage(host,ctx) {
   const edit=ctx.can('engineer'),publish=ctx.can('route_publish');
   let state=ctx.state,model={routes:[],mappings:{}},cards=[],route,clean='',selected,insertAt=-1;
-  let dead=false,version=0,undo=[],redo=[],preview,dragIndex,previewVehicle='';
+  let dead=false,version=0,undo=[],redo=[],preview,dragIndex,previewVehicle='',saving=false;
   const enabled=button=>edit?button:'';
-  host.innerHTML=panel('Lập trình tuyến','traffic',body('<div class="form-grid">'+
+  host.innerHTML='<div class="map-workspace route-workspace">'+
+    '<section class="panel route-toolbar"><h1>Lập trình tuyến đường</h1><div class="route-toolbar-controls">'+
+    '<div class="route-toolbar-group route-selectors">'+
     select('group','Nhóm tuyến',Object.entries(groups).map(([id,item])=>option(id,item.label)).join(''))+
-    select('route','Số tuyến','')+enabled(btn('route-new','Tạo tuyến')+btn('route-copy','Sao chép')+
-      btn('route-save','Lưu nháp',true)+btn('route-undo','Hoàn tác')+btn('route-redo','Làm lại'))+
-    btn('route-check','Kiểm tra')+(publish?btn('route-publish','Publish'):'')+btn('route-preview','PLC Preview')+
+    select('route','Số tuyến','')+'</div><div class="route-toolbar-group">'+enabled(btn('route-new','Tạo tuyến')+btn('route-copy','Sao chép')+
+      btn('route-save','Lưu tuyến',true)+btn('route-undo','Hoàn tác')+btn('route-redo','Làm lại'))+
+    btn('route-check','Kiểm tra')+btn('route-preview','PLC Preview')+'</div><div class="route-toolbar-group">'+
     btn('route-play','Chạy mô phỏng')+btn('route-pause','Tạm dừng')+btn('route-stop','Dừng')+
-    '<label>Tốc độ (m/s)<input type="number" name="simSpeed" min="0.05" max="20" step="any" value="1"></label>'+
-    '<output id="route-sim-status"></output></div>'))+
-    '<div class="program-route-grid"><details class="route-catalog" open><summary>Danh mục tuyến</summary>'+slot('route-list')+'</details>'+
-    panel('Mặt bằng và thứ tự RFID','map',slot('route-map'))+'</div>'+
-    '<details class="route-editor" open><summary>Bảng lập trình · tối đa 24 bước</summary><div class="panel-body">'+
+    '<label>Tốc độ (m/s)<input type="number" name="simSpeed" min="0.05" max="20" step="any" value="1"></label></div>'+
+    '<output id="route-sim-status" aria-live="polite"></output></div></section>'+
+    panel('Mặt bằng và thứ tự RFID','map',slot('route-map'),'','map-panel')+'</div>'+
+    '<details class="panel route-editor"><summary>Bảng lập trình · tối đa 24 bước</summary><div class="panel-body">'+
     '<div class="form-grid">'+input('name','Tên tuyến','maxlength="100"')+input('description','Mô tả','maxlength="500"')+
     input('selectorValue','Giá trị chọn tuyến','type="number" min="0" max="65535"')+
-    enabled(select('card','RFID cho bước mới','')+'<label><input type="checkbox" name="appendByClick"> Thêm bước khi bấm RFID</label>'+
-      btn('route-add-step','Thêm bước',true)+btn('route-insert-step','Chèn trước dòng chọn')+btn('route-use-layout','Dùng layout hiện tại')+
+    enabled(select('card','RFID cho bước mới','')+
+      btn('route-add-step','Thêm bước',true)+btn('route-insert-step','Chèn trước dòng chọn')+btn('route-use-layout','Dùng layout hiện tại')+btn('route-rebind','Đối chiếu lại UID')+
       btn('route-reverse','Đảo thứ tự')+btn('route-import','Nhập CSV / JSON')+'<input type="file" id="route-file" accept=".csv,.json" hidden>')+
     '<label><input type="checkbox" name="technical" checked> Hiện cột kỹ thuật</label>'+
     btn('route-json','Xuất JSON')+btn('route-csv','Xuất CSV')+'</div><p id="route-status"></p>'+
@@ -47,7 +49,9 @@ export function mountRoutePage(host,ctx) {
       input('unusedAction','Action bước trống','placeholder="Decimal / HEX"')+
       input('activeGroupValue','Mã nhóm đang thực hiện','type="number" min="0" max="65535"')+
       input('termination','Cơ chế kết thúc đã xác nhận','maxlength="500"')+
-      (edit?'<button class="primary" type="submit">Lưu Mapping</button>':'')+'</fieldset></form>'))+
+      enabled(btn('mapping-proposal','Điền cấu hình đề xuất')+'<button class="primary" type="submit">Lưu Mapping</button>')+
+      '</fieldset><p class="muted">RFID UINT32 từ D'+RFID_START+' · Action từ D'+ACTION_START+' · '+MAX_STEPS+
+      ' bước · 2 word mỗi bước. Đối chiếu Word Order, kiểu Action và cách kết thúc tuyến trên PLC thử trước khi lưu.</p></form>'))+
     '<div id="route-preview-panel" hidden>'+panel('PLC Data Preview · 24 bước','plc',body('<div class="form-grid">'+
       select('previewVehicle','AGV để đọc đối chiếu',option('','Chọn AGV theo nhà máy'))+
       btn('route-readback','Đọc SLMP')+(publish?btn('route-mock','Thử Mock Transfer')+
@@ -64,16 +68,95 @@ export function mountRoutePage(host,ctx) {
   const group=()=>get('group').value;
   const mapping=()=>model.mappings[route?.group??group()]??{};
   const currentCard=()=>cards.find(item=>item.id===selected);
-  const currentKey=()=>json(route?{name:route.name,description:route.description,layoutVersion:route.layoutVersion,
-    selectorValue:route.selectorValue,steps:route.steps}:null);
+  const routeKey=item=>json(item?{name:item.name,description:item.description,layoutVersion:item.layoutVersion,
+    selectorValue:item.selectorValue,steps:item.steps}:null);
+  const currentKey=()=>routeKey(route);
   const dirty=()=>currentKey()!==clean&&Boolean(route);
-  const programMap=mountProgrammingMap(q('#route-map'),state.layout,{directions:true,onSelect:card=>{
-    choose(card);
-    if(edit&&get('appendByClick')?.checked) void ctx.run(()=>addStep());
-    else highlightRows();
-  }});
+  const mapHost=q('#route-map');
+  const programMap=mountProgrammingMap(mapHost,state.layout,{directions:true,touchPan:true,onSelect:card=>{
+    choose(card);highlightRows();
+    openCardPopover(card);
+  },onPoint:()=>closeCardPopover()});
+  const popover=createRfidPopover(mapHost);
+  let popoverCard,popoverBody;
+  function closeCardPopover() {
+    popover.close();popoverCard=popoverBody=undefined;
+  }
+  function openCardPopover(card) {
+    popoverCard=card;
+    popoverBody=document.createElement('div');
+    popoverBody.className='rfid-popover-content';
+    renderCardPopover();
+    popover.show(popoverBody,card.name,()=>programMap.cardAnchor(card.id),
+      popoverBody.querySelector('select:not(:disabled),button'));
+  }
+  function renderCardPopover() {
+    if(!popoverBody) return;
+    const card=popoverCard;
+    const action=popoverBody.querySelector('[data-new-action]')?.value??'';
+    const scroll=popoverBody.querySelector('.rfid-step-list')?.scrollTop??0;
+    const full=route?.steps.length>=MAX_STEPS;
+    const insert=Boolean(route?.steps[insertAt]);
+    const matches=route?.steps.flatMap((step,i)=>step.rfidId===card.id?[[step,i]]:[])??[];
+    const newOptions=option('','Chọn chức năng')+actionOptions();
+    popoverBody.innerHTML='<strong>'+e(card.name)+'</strong><span class="muted">UID UINT32 · '+e(formatUID(card.uid))+'</span>'+
+      '<p>'+e(route?.name??'Chưa chọn tuyến')+(dirty()?' · Chưa lưu':'')+'</p>'+
+      '<div class="rfid-step-list">'+(matches.length?matches.map(([step,i])=>
+        '<div class="rfid-step-item'+(i===insertAt?' route-row-selected':'')+'">'+
+        '<button type="button" data-pop-step="'+i+'">Bước '+(i+1)+'</button>'+
+        (edit?'<label>Action Code<select aria-label="Chức năng bước '+(i+1)+'" data-pop-action="'+i+'">'+newOptions+'</select></label>'+
+        '<div class="route-card-popover-buttons"><button type="button" data-pop-copy="'+i+'"'+(full?' disabled':'')+
+        '>Sao chép</button><button type="button" data-pop-remove="'+i+'">Xóa</button></div>':
+        '<span>'+e(step.action&&actions[step.action]?step.action+' · '+actions[step.action].name:'Chưa có Action Code')+'</span>')+'</div>').join(''):
+        '<p class="muted">RFID chưa được dùng trong tuyến này.</p>')+'</div>'+
+      (edit?'<p>'+(full?'Đã đủ '+MAX_STEPS+' bước.':route?'Bước tiếp theo · '+(route.steps.length+1):'Chọn hoặc tạo tuyến trước khi thêm bước.')+'</p>'+
+      '<label>Chức năng bước mới<select data-new-action'+(!route||full?' disabled':'')+'>'+newOptions+'</select></label>'+
+      '<div class="route-card-popover-buttons">'+btn('route-card-add','Thêm bước',true)+btn('route-card-insert','Chèn trước bước chọn')+
+      btn('route-card-after','Chèn sau bước chọn')+'</div>':'')+btn('route-card-cancel','Đóng');
+    popoverBody.querySelector('#route-card-cancel').onclick=()=>{
+      popover.close({focus:true});popoverBody=popoverCard=undefined;
+    };
+    if(!edit) {
+      popoverBody.onclick=event=>{
+        const index=event.target.closest('[data-pop-step]')?.dataset.popStep;
+        if(index!==undefined) {selectRow(Number(index));renderCardPopover();}
+      };
+      return;
+    }
+    for(const [step,i] of matches) popoverBody.querySelector('[data-pop-action="'+i+'"]').value=step.action??'';
+    popoverBody.querySelector('.rfid-step-list').scrollTop=scroll;
+    const field=popoverBody.querySelector('[data-new-action]');
+    field.value=action;
+    const add=popoverBody.querySelector('#route-card-add'),before=popoverBody.querySelector('#route-card-insert'),
+      after=popoverBody.querySelector('#route-card-after');
+    function updateButtons() {
+      add.disabled=!route||full||!Object.hasOwn(actions,field.value);
+      before.disabled=after.disabled=add.disabled||!insert;
+    }
+    updateButtons();
+    popoverBody.onchange=event=>{
+      if(event.target===field) {updateButtons();return;}
+      const index=Number(event.target.dataset.popAction);
+      if(!route?.steps[index]) return;
+      changeStep(index,{action:event.target.value?Number(event.target.value):null});
+    };
+    popoverBody.onclick=event=>void ctx.run(()=>{
+      const button=event.target.closest('button');
+      if(!button) return;
+      const {popStep,popCopy,popRemove}=button.dataset;
+      if(popStep!==undefined) {selectRow(Number(popStep));renderCardPopover();}
+      else if(popCopy!==undefined) addStep(Number(popCopy)+1,route.steps[Number(popCopy)]);
+      else if(popRemove!==undefined) removeStep(Number(popRemove));
+      else if([add,before,after].includes(button)&&!button.disabled) {
+        const index=button===add?route.steps.length:insertAt+Number(button===after);
+        const action=Number(field.value);
+        field.value='';
+        addStep(index,{rfidId:card.id,action});
+      }
+    });
+  }
   const compared=new Map();
-  const validation=()=>route?validateRoute(route,state.layout,state.revision,cards,mapping()):{issues:[],steps:[],paths:[]};
+  const validation=()=>route?validateRoute(route,state.layout,state.revision,cards,mapping(),{preview:true}):{issues:[],steps:[],paths:[]};
   const snapshot=()=>structuredClone(route);
   function checkChange() {return !dirty()||confirm('Bỏ thay đổi tuyến chưa lưu?');}
   function mark(next) {
@@ -84,16 +167,13 @@ export function mountRoutePage(host,ctx) {
   function choose(card) {
     selected=card?.id;if(get('card'))get('card').value=selected??'';programMap.select(selected);
   }
-  function syncRows() {
+  function syncSelectors() {
     const items=model.routes.filter(item=>item.group===group()),id=route?.id;
-    get('route').innerHTML=items.map(item=>option(item.id,item.name)).join('');
-    if(id) get('route').value=id;
+    const field=get('route');
+    field.innerHTML=items.length?items.map(item=>option(item.id,item.name)).join(''):option('','Chưa có tuyến');
+    field.disabled=!items.length;
+    if(items.some(item=>item.id===id)) field.value=id;
     get('compare').innerHTML=option('','Chọn tuyến')+model.routes.filter(item=>item.id!==id).map(item=>option(item.id,item.name)).join('');
-    q('#route-list').innerHTML=Object.entries(groups).map(([key,info])=>'<details'+(key===group()?' open':'')+'>'+
-      '<summary>'+e(info.label)+' · '+model.routes.filter(item=>item.group===key).length+'</summary><div class="program-route-list">'+
-      model.routes.filter(item=>item.group===key).map(item=>'<button type="button" data-route="'+e(item.id)+'"'+
-        (item.id===id?' aria-current="true"':'')+'><span>'+e(item.name)+'</span><small>'+e(item.stepCount)+' bước · v'+item.revision+
-        ' · '+(statusNames[item.status]??'')+'</small></button>').join('')+'</div></details>').join('');
   }
   function renderMapping() {
     const fields=q('#mapping-form').elements;
@@ -105,8 +185,8 @@ export function mountRoutePage(host,ctx) {
   function renderEditor() {
     if(!route||dead) return;
     const check=validation();
-    programMap.route(check.steps,check.paths);q('#route-sim-status').textContent='';
-    const persisted=route.publishedVersion?(' · Công bố v'+route.publishedVersion):'';
+    programMap.route(check.steps,check.previewPaths);q('#route-sim-status').textContent='';
+    const persisted=route.publishedVersion?(' · Đang dùng v'+route.publishedVersion):' · Chưa có phiên bản hợp lệ';
     q('#route-status').textContent=route.name+' · '+route.steps.length+'/24 bước · Layout r'+route.layoutVersion+
       ' · Phiên bản v'+route.revision+persisted+(dirty()?' · Chưa lưu':'');
     for(const key of ['name','description','selectorValue']) {
@@ -131,7 +211,7 @@ export function mountRoutePage(host,ctx) {
       const card=edit?'<select aria-label="RFID bước '+(i+1)+'" data-rfid="'+i+'">'+cards.map(item=>option(item.id,item.name)).join('')+'</select>':val(step.name);
       const geometry=i&&choices.length&&(choices.length>1||check.issues.some(item=>item.step===i+1&&item.code==='choice'))?
         '<label>Đường line<select aria-label="Đường line bước '+(i+1)+'" data-path="'+i+'"'+(edit?'':' disabled')+'>'+
-        option('','Xác nhận đường line')+choices.map((path,k)=>option(path.id,'Đường '+(k+1)+' · '+(path.length*factor).toFixed(2)+' m')).join('')+'</select></label>':'';
+        option('','Xác nhận đường line')+choices.map((path,k)=>option(path.id,(k===0?'Ngắn nhất':'Đường '+(k+1))+' · '+(path.length*factor).toFixed(2)+' m')).join('')+'</select></label>':'';
       return ['<button type="button" data-step="'+i+'">'+(i+1)+'</button>',card,
         ...(technical?[val(step.uid),val(step.action)]:[]),action,
         ...(technical?['D'+address.rfid+'–D'+(address.rfid+1),'D'+address.action+(mapping().actionType==='UINT32'?'–D'+(address.action+1):'')]:[]),
@@ -147,8 +227,9 @@ export function mountRoutePage(host,ctx) {
       }
     }
     highlightRows();
-    for(const [id,value] of [['route-undo',!undo.length],['route-redo',!redo.length],['route-save',!dirty()],
-      ['route-insert-step',insertAt<0],['route-publish',dirty()||!check.canPublish||route.status==='published']]) {
+    if(popover.open()) renderCardPopover();
+    for(const [id,value] of [['route-undo',!undo.length],['route-redo',!redo.length],['route-save',saving],
+      ['route-insert-step',insertAt<0]]) {
       if(q('#'+id)) q('#'+id).disabled=value;
     }
   }
@@ -159,13 +240,20 @@ export function mountRoutePage(host,ctx) {
     if(dead||route?.id!==id) return;
     q('#route-versions').innerHTML=table(['Phiên bản','Trạng thái','Người sửa','Thời điểm',''],entries.map(item=>
       [val(item.version),val(statusNames[item.state]),e(item.author),e(shortDate(item.createdAt)),
-        edit?'<button type="button" data-restore-route="'+item.version+'">Khôi phục nháp</button>':'']),'Chưa có phiên bản.');
+        edit?'<button type="button" data-restore-route="'+item.version+'">Khôi phục</button>':'']),'Chưa có phiên bản.');
   }
   function adopt(item) {
+    closeCardPopover();
     route=item;clean=currentKey();undo=[];redo=[];insertAt=-1;preview=undefined;
     q('#route-preview-panel').hidden=true;
     if(item) get('group').value=item.group;
-    syncRows();renderMapping();renderEditor();
+    syncSelectors();renderMapping();
+    if(item) renderEditor();
+    else {
+      programMap.route([],[]);
+      q('#route-status').textContent='Nhóm chưa có tuyến.';
+      for(const selector of ['#route-steps','#route-problems','#route-versions','#route-sim-status']) q(selector).replaceChildren();
+    }
   }
   async function open(id) {
     if(!id) return;
@@ -175,35 +263,38 @@ export function mountRoutePage(host,ctx) {
   }
   async function refreshLists() {
     model=await ctx.api('/programming');
-    if(!dead) syncRows();
+    if(!dead) syncSelectors();
   }
   async function load() {
     const [newModel,newCards]=await Promise.all([ctx.api('/programming'),ctx.api('/rfids')]);
     if(dead) return;
     model=newModel;cards=newCards;programMap.cards(cards);
     if(get('card'))get('card').innerHTML=option('','Chọn RFID')+cards.map(card=>option(card.id,'#'+card.cardNumber+' '+card.name+' · '+card.uid)).join('');
-    syncRows();
+    syncSelectors();
     const initial=model.routes.find(item=>item.group==='route');
     if(initial) await open(initial.id);
   }
   async function refreshCards() {
-    const latest=await ctx.api('/rfids');
+    const [latest,catalog]=await Promise.all([ctx.api('/rfids'),ctx.api('/programming')]);
     if(dead) return;
+    model=catalog;
+    closeCardPopover();
     cards=latest;programMap.cards(cards);
     if(get('card'))get('card').innerHTML=option('','Chọn RFID')+cards.map(card=>option(card.id,'#'+card.cardNumber+' '+card.name+' · '+card.uid)).join('');
-    choose(cards.find(card=>card.id===selected));renderEditor();
+    choose(cards.find(card=>card.id===selected));
+    const current=catalog.routes.find(item=>item.id===route?.id);
+    if(current&&current.revision>route.revision&&!dirty()&&!saving) await open(current.id);
+    else {syncSelectors();renderEditor();}
   }
   get('group').onchange=()=>void ctx.run(async()=>{
     if(!checkChange()){get('group').value=route?.group??'route';return;}
-    await open(model.routes.find(item=>item.group===group())?.id);
+    syncSelectors();
+    if(get('route').value) await open(get('route').value);
+    else {version++;adopt();}
   });
   get('route').onchange=()=>void ctx.run(async()=>{
     if(!checkChange()){get('route').value=route.id;return;}
     await open(get('route').value);
-  });
-  q('#route-list').onclick=event=>void ctx.run(async()=>{
-    const id=event.target.closest('[data-route]')?.dataset.route;
-    if(id&&checkChange()) await open(id);
   });
   for(const name of ['name','description','selectorValue']) get(name).onchange=()=>{
     if(!route||!edit) return;
@@ -220,6 +311,15 @@ export function mountRoutePage(host,ctx) {
     if(route.steps.length>=MAX_STEPS) throw Error('Đã đủ 24 bước.');
     const entry={rfidId:card.id,uid:card.uid,action:copy?.action??null,note:copy?.note??'',pathKey:null};
     insertAt=index;mark({...route,steps:adjustSteps([...route.steps.slice(0,index),entry,...route.steps.slice(index)])});
+  }
+  function changeStep(index,change,resetFollowing=false) {
+    mark({...route,steps:route.steps.map((step,i)=>i===index?{...step,...change}:
+      resetFollowing&&i===index+1?{...step,pathKey:null}:step)});
+  }
+  function removeStep(index) {
+    if(!route?.steps[index]) return;
+    insertAt=insertAt===index?-1:insertAt>index?insertAt-1:insertAt;
+    mark({...route,steps:adjustSteps(route.steps.filter((_,i)=>i!==index))});
   }
   function highlightRows() {
     for(const row of q('#route-steps').querySelectorAll('tr[data-index]')) {
@@ -240,6 +340,17 @@ export function mountRoutePage(host,ctx) {
   bind('route-undo',()=>{if(undo.length){redo.push(snapshot());route=undo.pop();preview=undefined;renderEditor();}});
   bind('route-redo',()=>{if(redo.length){undo.push(snapshot());route=redo.pop();preview=undefined;renderEditor();}});
   bind('route-use-layout',()=>mark({...route,layoutVersion:state.revision}));
+  bind('route-rebind',()=>{
+    if(!route) return;
+    const byId=new Map(cards.map(card=>[card.id,card]));
+    const steps=route.steps.map(step=>{
+      const card=byId.get(step.rfidId);
+      return card&&card.uid!==step.uid?{...step,uid:card.uid}:step;
+    });
+    const changes=steps.flatMap((step,i)=>step===route.steps[i]?[]:[(i+1)+' ('+route.steps[i].uid+' → '+step.uid+')']);
+    if(!changes.length) {ctx.notify('UID khớp với các RFID hiện có.');return;}
+    if(confirm('Cập nhật UID theo ID thẻ tại các bước '+changes.join(', ')+'?')) mark({...route,steps});
+  });
   bind('route-reverse',()=>{
     if(!route?.steps.length) return;
     if(confirm('Đảo tuyến và yêu cầu chọn lại chức năng ở từng bước?')) {
@@ -254,8 +365,7 @@ export function mountRoutePage(host,ctx) {
     const button=event.target.closest('button');if(!button)return;
     if(button.dataset.step!==undefined)selectRow(Number(button.dataset.step));
     if(edit&&button.dataset.stepCopy!==undefined){const i=Number(button.dataset.stepCopy);addStep(i+1,route.steps[i]);}
-    if(edit&&button.dataset.stepDel!==undefined){const i=Number(button.dataset.stepDel);insertAt=-1;
-      mark({...route,steps:adjustSteps(route.steps.filter((_,k)=>k!==i))});}
+    if(edit&&button.dataset.stepDel!==undefined) removeStep(Number(button.dataset.stepDel));
   });
   stepsTable.onchange=event=>{
     const {action,note,rfid,path}=event.target.dataset;
@@ -264,7 +374,7 @@ export function mountRoutePage(host,ctx) {
     const change=action!==undefined?{action:value?Number(value):null}:note!==undefined?{note:value}:
       path!==undefined?{pathKey:value||null}:card?{rfidId:card.id,uid:card.uid,pathKey:null}:{};
     if(card&&rfid!==undefined) choose(card);
-    mark({...route,steps:route.steps.map((step,i)=>i===index?{...step,...change}:rfid!==undefined&&i===index+1?{...step,pathKey:null}:step)});
+    changeStep(index,change,rfid!==undefined);
   };
   stepsTable.ondragstart=event=>{
     if(!edit) return;
@@ -295,22 +405,45 @@ export function mountRoutePage(host,ctx) {
   bind('route-new',()=>create(false));
   bind('route-copy',()=>route&&create(true));
   bind('route-save',async()=>{
-    if(!route) return;
-    const result=await ctx.api(routePath(route.id),'PUT',route);
-    await refreshLists();adopt(result.route);await history();ctx.notify('Đã lưu nháp tuyến.');
+    if(!route||saving) return;
+    const id=route.id,original=currentKey();
+    saving=true;q('#route-save').disabled=true;
+    try {
+      const result=await ctx.api(routePath(id),'PUT',route);
+      await refreshLists();
+      if(dead||route?.id!==id) return;
+      const saved=result.route;
+      if(currentKey()===original) adopt(saved);
+      else {
+        route={...route,revision:saved.revision,publishedVersion:saved.publishedVersion,status:saved.status};
+        clean=routeKey(saved);undo=[];redo=[];
+      }
+      await history();
+      const active=saved.publishedVersion?' Đang dùng v'+saved.publishedVersion+'.':' Chưa có phiên bản đang dùng.';
+      const valid=result.validation.canSavePayload;
+      const errors=result.validation.issues.filter(issue=>issue.severity==='error').map(issue=>
+        (issue.step?'Bước '+issue.step+' · ':'')+issue.message);
+      ctx.notify(valid?(result.validation.geometryVerified?'Đã lưu tuyến.':'Đã lưu dữ liệu tuyến. Cần xác nhận hình học trước khi vận hành AGV.')+active:
+        'Đã lưu bản sửa có lỗi.'+active+' '+errors.join(' '),!valid);
+    } finally {saving=false;if(!dead) renderEditor();}
   });
   bind('route-check',async()=>{
     if(!route) return;
     if(!dirty()) await ctx.api(routePath(route.id)+'/validate','POST');
     const check=validation();
-    ctx.notify(check.canPublish?'Đủ điều kiện công bố trên server.':check.issues[0]?.message,!check.canPublish);
+    ctx.notify(check.canPublish?'Tuyến hợp lệ và có thể đưa vào sử dụng khi lưu.':check.issues[0]?.message,!check.canPublish);
+    q('.route-editor').open=true;
     q('#route-problems').scrollIntoView({block:'nearest'});
   });
-  bind('route-publish',async()=>{
-    if(!route||dirty()) throw Error('Lưu bản nháp trước khi Publish.');
-    if(!confirm('Công bố phiên bản trên server?')) return;
-    const saved=await ctx.api(routePath(route.id)+'/publish','POST',{revision:route.revision});
-    await refreshLists();adopt(saved);await history();ctx.notify('Đã công bố tuyến trên server.');
+  bind('mapping-proposal',()=>{
+    const fields=q('#mapping-form').elements;
+    for(const [name,value] of Object.entries({wordOrder:'low-high',actionType:'UINT32',unused:'value'})) {
+      if(fields[name].value==='') fields[name].value=value;
+    }
+    if(fields.unused.value==='value') for(const name of ['unusedRfid','unusedAction']) {
+      if(fields[name].value==='') fields[name].value='0';
+    }
+    ctx.notify('Đã điền đề xuất vào biểu mẫu. Kiểm tra với PLC trước khi lưu Mapping.');
   });
   ctx.form('mapping-form',async data=>{
     const target=group(),payload={...data};
@@ -325,9 +458,11 @@ export function mountRoutePage(host,ctx) {
   });
   q('#route-versions').onclick=event=>void ctx.run(async()=>{
     const saved=event.target.closest('[data-restore-route]')?.dataset.restoreRoute;
-    if(!saved||!route||!checkChange()||!confirm('Khôi phục thành bản nháp mới?')) return;
+    if(!saved||!route||!checkChange()||!confirm('Khôi phục và lưu thành phiên bản mới?')) return;
     const result=await ctx.api(routePath(route.id)+'/restore/'+saved,'POST',{revision:route.revision});
     await refreshLists();adopt(result);await history();
+    ctx.notify(result.status==='published'?'Đã khôi phục và đưa tuyến vào sử dụng.':'Đã lưu phiên bản khôi phục để kiểm tra lỗi.',
+      result.status!=='published');
   });
   const exported=()=>({...route,steps:validation().steps});
   bind('route-json',()=>route&&download(route.name+'.json',json(exported())));
@@ -372,7 +507,7 @@ export function mountRoutePage(host,ctx) {
     drawPreview(result.rows,result.gx,result.readbackAt);
   });
   bind('route-mock',async()=>{
-    if(!route||dirty()) throw Error('Cần công bố phiên bản đã lưu trước khi thử Mock.');
+    if(!route||dirty()) throw Error('Cần lưu một phiên bản hợp lệ trước khi thử Mock.');
     const result=await ctx.api(routePath(route.id)+'/mock-transfer','POST',{revision:route.revision,scenario:get('mockScenario').value});
     q('#preview-state').textContent='Mock · '+result.status+' · '+result.phases.join(' → ');
     if(result.rows) drawPreview(result.rows,gxPreview(result.rows),null);
@@ -387,7 +522,7 @@ export function mountRoutePage(host,ctx) {
     const check=validation();
     if(!check.canSimulate) throw Error('Xác nhận hình học và Action của các bước trước khi mô phỏng.');
     if(!get('simSpeed').reportValidity()) return;
-    programMap.simulate(check.legs,Number(get('simSpeed').value),sequence=>{
+    programMap.simulate(check.previewLegs,Number(get('simSpeed').value),sequence=>{
       const step=check.steps[sequence-1];
       q('#route-sim-status').textContent=step?'Bước '+sequence+' · '+step.name+' · '+step.action+' '+actions[step.action].name:'';
     });
@@ -421,8 +556,12 @@ export function mountRoutePage(host,ctx) {
     }
   }
   populateVehicles();void ctx.run(load);
-  return {update(next){const changed=next.revision!==state.revision;
+  return {update(next){
+    const layoutChanged=next.revision!==state.revision;
+    const cardsChanged=next.rfidRevision!==state.rfidRevision;
     state=next;populateVehicles();
-    if(changed){programMap.updateModel(next.layout);renderEditor();void ctx.run(refreshCards);}},isDirty:dirty,
-    dispose(){dead=true;programMap.dispose();}};
+    if(layoutChanged) {programMap.updateModel(next.layout);renderEditor();}
+    if(layoutChanged||cardsChanged) void ctx.run(refreshCards);
+  },isDirty:dirty,
+    dispose(){dead=true;closeCardPopover();programMap.dispose();}};
 }
